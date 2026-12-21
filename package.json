@@ -13,6 +13,7 @@
     "typecheck": "tsc --noEmit",
     "test": "node scripts/test.ts",
     "start": "node src/server.ts",
+    "demo:public": "node scripts/demo-public.ts",
     "build": "vite build",
     "eval": "node scripts/eval.ts",
     "test:official": "node scripts/test-official.ts"

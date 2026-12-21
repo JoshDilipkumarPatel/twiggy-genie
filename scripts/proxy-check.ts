@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
-import { request } from 'node:http'
+import { createServer, request } from 'node:http'
+import { once } from 'node:events'
 
 assert.equal(process.env.NODE_ENV, 'test')
 assert.equal(process.env.TWIGGY_DATASET, 'official')
@@ -14,7 +15,9 @@ const { register, issue } = await import('../src/accounts.ts')
 const { pool } = await import('../src/db.ts')
 const { runTurn } = await import('../src/genie/flow.ts')
 
-const server = await startServer()
+const reserved = createServer().listen(Number(process.env.PORT), '127.0.0.1')
+await once(reserved, 'listening')
+const server = await startServer(reserved)
 let id: string | undefined
 
 function rawRequest(path: string, method: string, headers: Record<string, string>, body?: string) {

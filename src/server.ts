@@ -1,4 +1,5 @@
 import { once } from 'node:events'
+import type { Server } from 'node:http'
 import express from 'express'
 import { cleanup } from './accounts.ts'
 import { advanceOrders } from './commerce/index.ts'
@@ -21,7 +22,7 @@ function logBackgroundError(task: string, error: unknown) {
   )
 }
 
-export async function startServer() {
+export async function startServer(reserved?: Server) {
   const app = baseApp()
   app.get('/health', (_req, res) => {
     res.json({ status: 'ok' })
@@ -44,8 +45,16 @@ export async function startServer() {
   if (external && process.env.NODE_ENV !== 'production') {
     throw Error('Public binding requires production configuration')
   }
-  const server = app.listen(port, external ? '0.0.0.0' : '127.0.0.1')
-  await once(server, 'listening')
+  const server = reserved ?? app.listen(port, external ? '0.0.0.0' : '127.0.0.1')
+  if (reserved) {
+    const address = reserved.address()
+    if (!address || typeof address === 'string' || address.address !== '127.0.0.1' || address.port !== port) {
+      throw Error('Expected the reserved demo port on loopback')
+    }
+    reserved.on('request', app)
+  } else {
+    await once(server, 'listening')
+  }
   server.requestTimeout = 15_000
   server.headersTimeout = 10_000
 
