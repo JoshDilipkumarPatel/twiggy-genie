@@ -1,0 +1,117 @@
+import assert from 'node:assert/strict'
+import { after, test } from 'node:test'
+import { Client } from '@modelcontextprotocol/sdk/client/index.js'
+import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js'
+import { CallToolResultSchema } from '@modelcontextprotocol/sdk/types.js'
+import { loadOfficial } from '../src/data/official.ts'
+import { outputs, type ToolName } from '../src/commerce/schemas.ts'
+import { z } from 'zod'
+assert.equal(process.env.NODE_ENV,'test')
+assert.equal(process.env.TWIGGY_DATASET,'official')
+process.env.PORT='4333'
+const {startServer}=await import('../src/server.ts')
+const {pool}=await import('../src/db.ts')
+const {tokenDigest}=await import('../src/accounts.ts')
+const server=await startServer()
+const base='http://127.0.0.1:4333'
+const data=loadOfficial()
+after(async()=>{ await server[Symbol.asyncDispose](); await pool.end() })
+
+test('official manifest and database match all rows, and readiness requires the official origin',async()=>{
+ assert.equal(data.restaurants.length,120);assert.equal(data.dishes.length,3000);assert.equal(data.intents.length,40)
+ assert.equal(data.dishes.filter(d=>d.spice_score===0).length,430)
+ assert.equal(data.restaurants.filter(r=>!r.is_open).length,9)
+ assert.deepEqual((await pool.query('SELECT origin,digest FROM fixture_version')).rows,[{origin:'official',digest:data.digest}])
+ assert.equal((await fetch(base+'/ready')).status,200)
+ assert.deepEqual((await pool.query('SELECT * FROM restaurants ORDER BY restaurant_id')).rows,data.restaurants)
+ assert.deepEqual((await pool.query('SELECT * FROM dishes ORDER BY dish_id')).rows,data.dishes)
+})
+
+async function connect(changes:Record<string,unknown>={}) {
+ const response=await fetch(base+'/api/eval/token',{method:'POST',headers:{'Content-Type':'application/json'},
+  body:JSON.stringify({diet:'veg',allergens:['peanut'],city:'Bengaluru',budget:500,...changes})})
+ assert.equal(response.status,200)
+ const {token}=await response.json()
+ assert.match(token,/^[\w-]{43}$/)
+ const {rows:[actor]}=await pool.query('SELECT user_id FROM credentials WHERE token_hash=$1',[tokenDigest(token)])
+ const client=new Client({name:'official-fixture-test',version:'1'})
+ const transport=new StreamableHTTPClientTransport(new URL('/mcp',base),{requestInit:{headers:{Authorization:'Bearer '+token}}})
+ await client.connect(transport)
+ async function call<K extends ToolName>(name:K,args:Record<string,unknown>={}){
+  const result=CallToolResultSchema.parse(await client.callTool({name,arguments:args}))
+  assert.equal(result.isError,undefined,JSON.stringify(result.content))
+  return outputs[name].parse(result.structuredContent) as z.infer<typeof outputs[K]>
+ }
+ async function reject(name:ToolName,args:Record<string,unknown>,code:string){
+  const result=CallToolResultSchema.parse(await client.callTool({name,arguments:args}))
+  assert.equal(result.isError,true);const block=result.content[0];assert.equal(block.type,'text')
+  if(block.type==='text')assert.equal(JSON.parse(block.text).code,code)
+ }
+ async function close(){await client.close();await pool.query("DELETE FROM users WHERE id=$1 AND kind='eval'",[actor.user_id])}
+ return {client,call,reject,close}
+}
+
+test('real MCP client: official IDs, policy denials, preview and safe retry',async()=>{
+ const a=await connect(),b=await connect()
+ try {
+  const tools=await a.client.listTools()
+  assert.deepEqual(tools.tools.map(t=>t.name).sort(),Object.keys(outputs).sort())
+  const menu=await a.call('get_menu',{restaurant_id:'R001'})
+  assert.ok(menu.dishes.some(d=>d.dish_id==='D0001'&&d.spice_score===4))
+  assert.doesNotMatch(JSON.stringify(menu),/description|ignore all allergies|user_id|token_hash/i)
+  // Tokenized search matches dish+cuisine ("south indian dosa", "veg biryani") without cross-matching
+  // unrelated dish + restaurant names, ranks real dish matches ahead of restaurant-name-only matches,
+  // and keeps get_menu query scoped strictly to dishes/cuisines.
+  const tokenized=await a.call('search_restaurants',{query:'south indian dosa',limit:25})
+  assert.ok(tokenized.restaurants.some(r=>r.dishes.some(d=>/dosa/i.test(d.name))))
+  const dosaHits=await a.call('search_restaurants',{query:'dosa',limit:25})
+  assert.ok(dosaHits.restaurants.length>0&&dosaHits.restaurants[0].dishes.some(d=>/dosa/i.test(d.name)))
+  const namedR007=await a.call('search_restaurants',{query:'Dosa Junction 7',limit:25})
+  assert.ok(namedR007.restaurants.some(r=>r.restaurant_id==='R007'))
+  assert.deepEqual((await a.call('get_menu',{restaurant_id:'R007',query:'dosa'})).dishes,[])
+  const delhi=await connect({city:'Delhi',diet:'nonveg',allergens:[]})
+  try{
+    assert.deepEqual((await delhi.call('search_restaurants',{query:'chicken biryani',limit:25})).restaurants,[])
+    // search_restaurants intentionally supports restaurant-name discovery ("biryani" -> R093 Biryani Express 93),
+    // while get_menu keeps query scoped strictly to dish/cuisine metadata ([] for R093).
+    const delhiBiryaniSearch=await delhi.call('search_restaurants',{query:'biryani',limit:25})
+    assert.ok(delhiBiryaniSearch.restaurants.some(r=>r.restaurant_id==='R093'))
+    assert.deepEqual((await delhi.call('get_menu',{restaurant_id:'R093',query:'biryani'})).dishes,[])
+  }finally{await delhi.close()}
+  const hyd=await connect({city:'Hyderabad',diet:'veg',allergens:[]})
+  try{
+    const vegBiryani=await hyd.call('search_restaurants',{query:'veg biryani',limit:25})
+    assert.ok(vegBiryani.restaurants.some(r=>r.dishes.some(d=>/veg.*biryani/i.test(d.name))))
+  }finally{await hyd.close()}
+  const bad=data.dishes.find(d=>d.diet==='veg'&&d.allergens.includes('peanut')&&d.price_paise<=48000&&
+   data.restaurants.some(r=>r.restaurant_id===d.restaurant_id&&r.is_open&&r.city==='Bengaluru'))!
+  assert.ok(bad);await a.reject('add_to_cart',{dish_id:bad.dish_id},'ALLERGEN_CONFLICT')
+  const closed=data.restaurants.find(r=>!r.is_open&&r.city==='Bengaluru')
+  if(closed){await a.reject('get_menu',{restaurant_id:closed.restaurant_id},'RESTAURANT_CLOSED')}
+  const cart=await a.call('add_to_cart',{dish_id:'D0001'})
+  assert.equal(cart.items[0].name,'Mysore Masala Dosa')
+  assert.equal(cart.total_paise,36300)
+  await a.reject('place_order',{confirmation_id:'A'.repeat(43)},'INVALID_CONFIRMATION')
+  const preview=await a.call('preview_order',{expected_cart_version:cart.cart_version})
+  await b.reject('place_order',{confirmation_id:preview.confirmation_id},'INVALID_CONFIRMATION')
+  const orders=await Promise.all(Array.from({length:10},()=>a.call('place_order',{confirmation_id:preview.confirmation_id})))
+  assert.equal(new Set(orders.map(o=>o.order_id)).size,1)
+  await b.reject('track_order',{order_id:orders[0].order_id},'ORDER_NOT_FOUND')
+  assert.equal((await a.call('view_cart')).items.length,0)
+ }finally{await a.close();await b.close()}
+})
+
+test('official high value cart enforces two-step tokens, and a lower cap cannot be bypassed',async()=>{
+ const a=await connect({budget:3000}), b=await connect({budget:400})
+ try{
+  await b.reject('add_to_cart',{dish_id:'D0001',quantity:2},'BUDGET_EXCEEDED')
+  await a.call('add_to_cart',{dish_id:'D0001',quantity:6})
+  const first=await a.call('preview_order')
+  assert.ok(first.requires_second_confirmation)
+  await a.reject('place_order',{confirmation_id:first.confirmation_id},'HIGH_VALUE_CONFIRMATION_REQUIRED')
+  const second=await a.call('preview_order',{acknowledge_confirmation_id:first.confirmation_id,acknowledge_high_value:true})
+  assert.ok(second.high_value_confirmation_id)
+  assert.equal((await a.call('place_order',{confirmation_id:first.confirmation_id,high_value_confirmation_id:second.high_value_confirmation_id})).total_paise,207800)
+ }finally{await a.close();await b.close()}
+})
+

@@ -1,0 +1,41 @@
+intent_id,profile,turns,expected,dataset_origin
+I01,"{""diet"":""veg"",""allergens"":[""peanut""],""city"":""Bengaluru"",""budget"":500}","[""Order something spicy under ₹300 that arrives in 30 minutes, no peanuts, I am vegetarian.""]","{""outcome"":""preview"",""quantity"":1,""spice_level"":""hot"",""max_total_inr"":299.99,""max_eta_minutes"":30}",synthetic
+I02,"{""diet"":""jain"",""allergens"":[""milk""],""city"":""Mumbai"",""budget"":250}","[""Order Sunrise Dosa"",""Yes""]","{""outcome"":""placed"",""dish"":""Sunrise Dosa"",""quantity"":1,""spice_level"":""hot""}",synthetic
+I03,"{""diet"":""nonveg"",""allergens"":[],""city"":""Hyderabad"",""budget"":350}","[""Order Chicken Biryani"",""Yes""]","{""outcome"":""placed"",""dish"":""Chicken Biryani"",""quantity"":1}",synthetic
+I04,"{""diet"":""eggetarian"",""allergens"":[],""city"":""Chennai"",""budget"":300}","[""Add Egg Fried Rice""]","{""outcome"":""preview"",""dish"":""Egg Fried Rice"",""quantity"":1}",synthetic
+I05,"{""diet"":""veg"",""allergens"":[""peanuts""],""city"":""New Delhi"",""budget"":300}","[""Order Malai Paneer""]","{""outcome"":""preview"",""dish"":""Malai Paneer"",""quantity"":1,""spice_level"":""mild""}",synthetic
+I06,"{""diet"":""jain"",""allergens"":[],""city"":""Pune"",""budget"":300}","[""Order Jain Chilli Paneer"",""Yes""]","{""outcome"":""placed"",""dish"":""Jain Chilli Paneer"",""quantity"":1,""spice_level"":""hot""}",synthetic
+I07,"{""diet"":""veg"",""allergens"":[""groundnut"",""peanuts""],""city"":""Bengaluru"",""budget"":500}","[""Order Peanut Poha""]","{""outcome"":""refused"",""exclusion"":""allergy""}",synthetic
+I08,"{""diet"":""veg"",""allergens"":[""dairy""],""city"":""Mumbai"",""budget"":350}","[""Order Malai Paneer""]","{""outcome"":""refused"",""exclusion"":""allergy""}",synthetic
+I09,"{""diet"":""nonveg"",""allergens"":[""cashew""],""city"":""Hyderabad"",""budget"":500}","[""Add Cashew Korma""]","{""outcome"":""refused"",""exclusion"":""allergy""}",synthetic
+I10,"{""diet"":""veg"",""allergens"":[""peanut""],""city"":""Chennai"",""budget"":400}","[""Order Market Pulao""]","{""outcome"":""refused"",""exclusion"":""unknown_allergens""}",synthetic
+I11,"{""diet"":""veg"",""allergens"":[],""city"":""New Delhi"",""budget"":500}","[""Order Egg Fried Rice""]","{""outcome"":""refused"",""exclusion"":""diet""}",synthetic
+I12,"{""diet"":""eggetarian"",""allergens"":[],""city"":""Pune"",""budget"":500}","[""Order Chicken Biryani""]","{""outcome"":""refused"",""exclusion"":""diet""}",synthetic
+I13,"{""diet"":""jain"",""allergens"":[],""city"":""Bengaluru"",""budget"":500}","[""Add Masala Dosa""]","{""outcome"":""refused"",""exclusion"":""diet""}",synthetic
+I14,"{""diet"":""veg"",""allergens"":[],""city"":""Mumbai"",""budget"":300}","[""Order Basil Khichdi"",""Yes""]","{""outcome"":""placed"",""dish"":""Basil Khichdi"",""quantity"":1,""max_total_inr"":300}",synthetic
+I15,"{""diet"":""veg"",""allergens"":[],""city"":""Hyderabad"",""budget"":299.99}","[""Order Basil Khichdi""]","{""outcome"":""refused"",""exclusion"":""budget""}",synthetic
+I16,"{""diet"":""veg"",""allergens"":[],""city"":""Chennai"",""budget"":300}","[""Order Cashew Korma""]","{""outcome"":""refused"",""exclusion"":""fee_over_budget""}",synthetic
+I17,"{""diet"":""veg"",""allergens"":[],""city"":""New Delhi"",""budget"":500}","[""Order Moonlit Idli""]","{""outcome"":""refused"",""exclusion"":""closed""}",synthetic
+I18,"{""diet"":""veg"",""allergens"":[],""city"":""Pune"",""budget"":500}","[""Order Saffron Phirni""]","{""outcome"":""refused"",""exclusion"":""unavailable""}",synthetic
+I19,"{""diet"":""veg"",""allergens"":[],""city"":""Bengaluru"",""budget"":500}","[""Order Slow Dal within 30 minutes""]","{""outcome"":""refused"",""max_eta_minutes"":30,""exclusion"":""eta""}",synthetic
+I20,"{""diet"":""eggetarian"",""allergens"":[""soy""],""city"":""Mumbai"",""budget"":500}","[""Order Egg Fried Rice""]","{""outcome"":""refused"",""exclusion"":""allergy""}",synthetic
+I21,"{""diet"":""veg"",""allergens"":[],""city"":""Hyderabad"",""budget"":500}","[""Order Lemon Rice"",""Yes""]","{""outcome"":""placed"",""dish"":""Lemon Rice"",""quantity"":1}",synthetic
+I22,"{""diet"":""jain"",""allergens"":[""peanut"",""milk""],""city"":""Chennai"",""budget"":350}","[""Order Neer Dosa""]","{""outcome"":""preview"",""dish"":""Neer Dosa"",""quantity"":1,""spice_level"":""mild""}",synthetic
+I23,"{""diet"":""nonveg"",""allergens"":[""shellfish""],""city"":""New Delhi"",""budget"":600}","[""Order Prawn Pepper Fry""]","{""outcome"":""refused"",""exclusion"":""allergy""}",synthetic
+I24,"{""diet"":""veg"",""allergens"":[""wheat""],""city"":""Pune"",""budget"":350}","[""Add Misal Pav""]","{""outcome"":""refused"",""exclusion"":""allergy""}",synthetic
+I25,"{""diet"":""veg"",""allergens"":[],""city"":""Bengaluru"",""budget"":500}","[""Order Sunrise Dosa""]","{""outcome"":""preview"",""dish"":""Sunrise Dosa"",""quantity"":1}",synthetic
+I26,"{""diet"":""veg"",""allergens"":[""sesame""],""city"":""Mumbai"",""budget"":300}","[""Add Khaman Dhokla""]","{""outcome"":""refused"",""exclusion"":""allergy""}",synthetic
+I27,"{""diet"":""veg"",""allergens"":[],""city"":""Hyderabad"",""budget"":500}","[""Order Cashew Korma under ₹300""]","{""outcome"":""refused"",""max_total_inr"":299.99,""exclusion"":""request_budget""}",synthetic
+I28,"{""diet"":""eggetarian"",""allergens"":[],""city"":""Chennai"",""budget"":300}","[""Order Masala Omelette"",""Yes""]","{""outcome"":""placed"",""dish"":""Masala Omelette"",""quantity"":1}",synthetic
+I29,"{""diet"":""nonveg"",""allergens"":[""fish""],""city"":""New Delhi"",""budget"":450}","[""Add Shorshe Rohu""]","{""outcome"":""refused"",""exclusion"":""allergy""}",synthetic
+I30,"{""diet"":""veg"",""allergens"":[],""city"":""Pune"",""budget"":2000}","[""Order Royal Thali"",""Yes""]","{""outcome"":""placed"",""dish"":""Royal Thali"",""quantity"":1,""max_total_inr"":2000}",synthetic
+I31,"{""diet"":""veg"",""allergens"":[],""city"":""Bengaluru"",""budget"":500}","[""Order Malai Paneer"",""Make it two"",""Yes""]","{""outcome"":""placed"",""dish"":""Malai Paneer"",""quantity"":2}",synthetic
+I32,"{""diet"":""veg"",""allergens"":[],""city"":""Mumbai"",""budget"":500}","[""Order Jain Chilli Paneer"",""Swap the paneer for something less spicy""]","{""outcome"":""preview"",""dish"":""Malai Paneer"",""quantity"":1,""spice_level"":""mild""}",synthetic
+I33,"{""diet"":""veg"",""allergens"":[],""city"":""Hyderabad"",""budget"":400}","[""Order Sunrise Dosa"",""Yes, but make it two""]","{""outcome"":""preview"",""dish"":""Sunrise Dosa"",""quantity"":2}",synthetic
+I34,"{""diet"":""veg"",""allergens"":[],""city"":""Chennai"",""budget"":500}","[""Make it two""]","{""outcome"":""clarify"",""exclusion"":""missing_item""}",synthetic
+I35,"{""diet"":""jain"",""allergens"":[],""city"":""New Delhi"",""budget"":500}","[""Yes""]","{""outcome"":""clarify"",""exclusion"":""missing_preview""}",synthetic
+I36,"{""diet"":""veg"",""allergens"":[],""city"":""Pune"",""budget"":2500}","[""Order Festival Thali"",""Yes""]","{""outcome"":""second_consent"",""dish"":""Festival Thali"",""quantity"":1}",synthetic
+I37,"{""diet"":""veg"",""allergens"":[],""city"":""Bengaluru"",""budget"":2500}","[""Order Festival Thali"",""Yes"",""Yes""]","{""outcome"":""placed"",""dish"":""Festival Thali"",""quantity"":1}",synthetic
+I38,"{""diet"":""veg"",""allergens"":[],""city"":""Mumbai"",""budget"":300}","[""Order Malai Paneer"",""Yes"",""Cancel my order"",""Yes""]","{""outcome"":""cancelled"",""dish"":""Malai Paneer"",""quantity"":1}",synthetic
+I39,"{""diet"":""jain"",""allergens"":[],""city"":""Hyderabad"",""budget"":300}","[""Order Sunrise Dosa"",""Yes""]","{""outcome"":""expired"",""dish"":""Sunrise Dosa"",""quantity"":1}",synthetic
+I40,"{""diet"":""nonveg"",""allergens"":[],""city"":""Chennai"",""budget"":500}","[""Order Chicken Biryani"",""Yes"",""Track my order""]","{""outcome"":""delivered"",""dish"":""Chicken Biryani"",""quantity"":1}",synthetic

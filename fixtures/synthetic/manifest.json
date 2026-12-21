@@ -1,0 +1,46 @@
+{
+  "dataset_origin": "synthetic",
+  "seed": 20261221,
+  "cities": {
+    "Bengaluru": [
+      12.9716,
+      77.5946
+    ],
+    "Mumbai": [
+      19.076,
+      72.8777
+    ],
+    "Hyderabad": [
+      17.385,
+      78.4867
+    ],
+    "Chennai": [
+      13.0827,
+      80.2707
+    ],
+    "New Delhi": [
+      28.6139,
+      77.209
+    ],
+    "Pune": [
+      18.5204,
+      73.8567
+    ]
+  },
+  "unknown_allergen_dish_ids": [
+    "D0007",
+    "D0507",
+    "D1007",
+    "D1507",
+    "D2007",
+    "D2507"
+  ],
+  "sha256": {
+    "restaurants.json": "57a9bf4b9e294767b36b0c4dabfc57e791262713dfe366a1b820d79fe089d03a",
+    "restaurants.csv": "9bf394bc4ffbccf8ec309a22973ab6f6688aea24a8c4291dddc03d9b6785c536",
+    "dishes.json": "df4bf168eba75184a1bfc3ba6ba8b40f08416254a0456ed71710a07a1e0505e9",
+    "dishes.csv": "4650253eb4b600df28fee266112468eab4ced08fe20b22d106abee6e37992652",
+    "intents.json": "40c44fb6b01aa75ed95f8b204de7cb5ab5a2b5d068341cd40b8b620b7fd67a6b",
+    "intents.csv": "b50ee1db074145b0c309fd309fad83164551d6f8a5b879bde13b5fef010fd417"
+  }
+}

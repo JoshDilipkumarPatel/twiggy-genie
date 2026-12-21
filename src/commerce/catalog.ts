@@ -1,0 +1,265 @@
+import type { PoolClient } from 'pg'
+import { city } from '../accounts.ts'
+import type { Restaurant } from '../data/schema.ts'
+import { Fault } from '../errors.ts'
+import { DELIVERY_FEE_PAISE, normalizeAllergens, paise } from '../policy.ts'
+import type { Dish, Filters } from './schemas.ts'
+
+type Diet = 'jain' | 'veg' | 'eggetarian' | 'nonveg'
+export type Profile = {
+  user_id: string
+  city: string
+  address: string
+  latitude: number
+  longitude: number
+  diet: Diet
+  allergens: string[]
+  budget_paise: number
+  policy_version: number
+}
+export type Limits = {
+  max_total_paise: number | null
+  max_eta_minutes: number | null
+  diet: Diet | null
+  exclude_allergens: string[]
+}
+export type State = Limits & { cart_version: number }
+type Row = Omit<Dish, 'eta_minutes' | 'price_inr' | 'total_paise' | 'total_inr'> &
+  Pick<Restaurant, 'restaurant_id' | 'city' | 'latitude' | 'longitude' | 'is_open' | 'cuisines'> & {
+    restaurant_name: string
+    restaurant_rating: number
+    available: boolean
+  }
+
+export const deliveryFee = DELIVERY_FEE_PAISE // Synthetic flat delivery fee in paise
+const rank = { jain: 0, veg: 1, eggetarian: 2, nonveg: 3 }
+
+function lower(a?: number | null, b?: number | null) {
+  if (a == null || b == null) return a ?? b ?? null
+  return Math.min(a, b)
+}
+
+export function narrow(limits: Limits, input: Filters, price?: number, alias?: number): Limits {
+  if (price !== undefined && alias !== undefined && price !== alias) throw new Fault('CONFLICTING_CAPS')
+  const cap = price ?? alias
+  let diet: Diet | undefined =
+    input.diet === 'non-veg' ? 'nonveg' : input.diet === 'vegetarian' ? 'veg' : input.diet
+  if (input.veg === true && (!diet || rank.veg < rank[diet])) diet = 'veg'
+  return {
+    max_total_paise: lower(limits.max_total_paise, cap === undefined ? null : paise(cap)),
+    max_eta_minutes: lower(limits.max_eta_minutes, input.max_eta_minutes),
+    exclude_allergens: normalizeAllergens([...limits.exclude_allergens, ...(input.exclude_allergens ?? [])]),
+    diet: diet && (!limits.diet || rank[diet] < rank[limits.diet]) ? diet : limits.diet,
+  }
+}
+
+export function budget(profile: Profile, limits: Limits) {
+  return Math.min(profile.budget_paise, limits.max_total_paise ?? Infinity)
+}
+
+function distanceKm(a: Profile, b: Row) {
+  const rad = Math.PI / 180
+  const h =
+    Math.sin(((b.latitude - a.latitude) * rad) / 2) ** 2 +
+    Math.cos(a.latitude * rad) *
+    Math.cos(b.latitude * rad) *
+    Math.sin(((b.longitude - a.longitude) * rad) / 2) ** 2
+  return 2 * 6371 * Math.asin(Math.sqrt(Math.min(1, h)))
+}
+
+// Never fetch the untrusted descriptions. Lock the catalog only for mutating cart/checkout checks,
+// so that a concurrent price, availability or safety edit cannot race checkout.
+const catalog = `
+  SELECT r.restaurant_id, r.name restaurant_name, r.city, r.is_open, r.cuisines,
+         r.rating restaurant_rating, r.latitude, r.longitude,
+         d.dish_id, d.name, d.cuisine, d.price_paise, d.diet, d.jain_friendly, d.allergens,
+         d.spice_level, d.spice_score, d.prep_time_minutes, d.rating, d.available
+    FROM restaurants r JOIN dishes d USING (restaurant_id)`
+
+export async function lockedRows(client: PoolClient, ids: string[]) {
+  if (!ids.length) return []
+  const { rows } = await client.query<Row>(
+    catalog + ' WHERE d.dish_id = ANY($1::text[]) ORDER BY d.dish_id FOR SHARE OF r, d',
+    [ids]
+  )
+  if (rows.length !== ids.length) throw new Fault('DISH_NOT_FOUND', 404)
+  return rows
+}
+
+export async function readRows(client: Pick<PoolClient, 'query'>, ids: string[]) {
+  if (!ids.length) return []
+  const { rows } = await client.query<Row>(
+    catalog + ' WHERE d.dish_id = ANY($1::text[]) ORDER BY d.dish_id',
+    [ids]
+  )
+  if (rows.length !== ids.length) throw new Fault('DISH_NOT_FOUND', 404)
+  return rows
+}
+
+// One policy applies to discovery, every mutation, preview and final placement.
+export function inspect(profile: Profile, limits: Limits, row: Row) {
+  const distance = distanceKm(profile, row)
+  const eta = row.prep_time_minutes + Math.ceil((distance * 60) / 24)
+  const total = row.price_paise + deliveryFee
+  const dish: Dish = {
+    dish_id: row.dish_id,
+    name: row.name,
+    cuisine: row.cuisine,
+    rating: row.rating,
+    diet: row.diet,
+    jain_friendly: row.jain_friendly,
+    allergens: row.allergens,
+    spice_level: row.spice_level,
+    spice_score: row.spice_score,
+    price_paise: row.price_paise,
+    price_inr: row.price_paise / 100,
+    prep_time_minutes: row.prep_time_minutes,
+    eta_minutes: eta,
+    total_paise: total,
+    total_inr: total / 100,
+  }
+  const issues: string[] = []
+  if (row.city !== profile.city) issues.push('OUTSIDE_CITY')
+  if (!row.is_open) issues.push('RESTAURANT_CLOSED')
+  if (!row.available) issues.push('DISH_UNAVAILABLE')
+  const required = Math.min(rank[profile.diet], rank[limits.diet ?? 'nonveg'])
+  const actual = row.jain_friendly && row.diet === 'veg' ? rank.jain : rank[row.diet]
+  if (!(actual <= required)) issues.push('DIET_CONFLICT')
+  const forbidden = [...profile.allergens, ...limits.exclude_allergens]
+  if (forbidden.length && !row.allergens) issues.push('ALLERGEN_UNKNOWN')
+  if (row.allergens?.some(code => forbidden.includes(code))) issues.push('ALLERGEN_CONFLICT')
+  if (limits.max_eta_minutes && eta > limits.max_eta_minutes) issues.push('ETA_EXCEEDED')
+  if (total > budget(profile, limits)) issues.push('BUDGET_EXCEEDED')
+  return { dish, distance, issues }
+}
+
+export function tokenizeQuery(query?: string): string[] {
+  if (!query) return []
+  return query
+    .toLowerCase()
+    .split(/\s+/)
+    .map(t => t.trim())
+    .filter(Boolean)
+}
+
+// Tokenized query matching without false cross-matching between dish names and unrelated restaurant names.
+// Returns 'dish' when all tokens match dish+cuisine metadata, 'restaurant' when all tokens match
+// restaurant_name (for search_restaurants only, never for get_menu where restaurant_id is already fixed),
+// or null when unmatched.
+export function tokenMatchKind(
+  row: { name: string; cuisine: string; cuisines: string[]; restaurant_name: string },
+  tokens: string[],
+  allowRestaurantName: boolean
+): 'dish' | 'restaurant' | null {
+  if (!tokens.length) return 'dish'
+  const dishAndCuisine = [row.name, row.cuisine, ...row.cuisines].join(' ').toLowerCase()
+  if (tokens.every(token => dishAndCuisine.includes(token))) return 'dish'
+  if (allowRestaurantName) {
+    const restaurant = row.restaurant_name.toLowerCase()
+    if (tokens.every(token => restaurant.includes(token))) return 'restaurant'
+  }
+  return null
+}
+
+export async function discover(
+  client: Pick<PoolClient, 'query'>,
+  profile: Profile,
+  state: State,
+  input: Filters,
+  restaurantId?: string
+) {
+  if (input.city && city.parse(input.city) !== profile.city) throw new Fault('OUTSIDE_CITY')
+  const limits = narrow(state, input, input.max_price, input.max_price_inr)
+  const maxDishPaise = budget(profile, limits) - deliveryFee
+
+  // Push city, open, restaurant, and coarse price predicates into SQL (for get_menu keep restaurant lookup intact for 404/CLOSED errors).
+  const sql = restaurantId
+    ? catalog + ' WHERE r.city = $1 AND r.restaurant_id = $2 ORDER BY d.dish_id'
+    : catalog +
+    ` WHERE r.city = $1 AND r.is_open = true AND d.available = true AND d.price_paise <= $2
+        ORDER BY d.dish_id`
+  const params = restaurantId ? [profile.city, restaurantId] : [profile.city, Math.max(0, maxDishPaise)]
+  const { rows } = await client.query<Row>(sql, params)
+
+  if (restaurantId && !rows.length) throw new Fault('RESTAURANT_NOT_FOUND', 404)
+  if (restaurantId && !rows[0].is_open) throw new Fault('RESTAURANT_CLOSED')
+
+  const groups = new Map<
+    string,
+    {
+      restaurant_id: string
+      name: string
+      city: string
+      rating: number
+      cuisines: string[]
+      distance_km: number
+      eta_minutes: number
+      dishes: Dish[]
+      dishMatch: boolean
+    }
+  >()
+  const tokens = tokenizeQuery(input.query)
+  const cuisine = input.cuisine?.toLowerCase()
+
+  for (const row of rows) {
+    if (input.min_rating && row.restaurant_rating < input.min_rating) continue
+    if (input.spice && row.spice_level !== input.spice) continue
+    if (cuisine && !row.cuisine.toLowerCase().includes(cuisine) && !row.cuisines.some(c => c.toLowerCase().includes(cuisine))) {
+      continue
+    }
+    const matchKind = tokenMatchKind(row, tokens, !restaurantId)
+    if (!matchKind) continue
+    const { dish, issues, distance } = inspect(profile, limits, row)
+    if (issues.length) continue
+    const group = groups.get(row.restaurant_id) ?? {
+      restaurant_id: row.restaurant_id,
+      name: row.restaurant_name,
+      city: row.city,
+      rating: row.restaurant_rating,
+      cuisines: row.cuisines,
+      distance_km: Math.round(distance * 100) / 100,
+      eta_minutes: dish.eta_minutes,
+      dishes: [] as Dish[],
+      dishMatch: false,
+    }
+    if (matchKind === 'dish') group.dishMatch = true
+    group.dishes.push(dish)
+    group.eta_minutes = Math.min(group.eta_minutes, dish.eta_minutes)
+    groups.set(row.restaurant_id, group)
+  }
+
+  const cursor = input.cursor ?? 0
+  const end = cursor + (input.limit ?? (restaurantId ? 25 : 5))
+  const hits = [...groups.values()]
+  for (const hit of hits) {
+    hit.dishes.sort(
+      (a, b) =>
+        a.eta_minutes - b.eta_minutes ||
+        b.rating - a.rating ||
+        a.total_paise - b.total_paise ||
+        a.dish_id.localeCompare(b.dish_id)
+    )
+    if (!restaurantId) hit.dishes = hit.dishes.slice(0, 3)
+  }
+  if (restaurantId) {
+    const dishes = hits[0]?.dishes ?? []
+    return {
+      restaurant_id: restaurantId,
+      name: rows[0].restaurant_name,
+      dishes: dishes.slice(cursor, end),
+      next_cursor: end < dishes.length ? end : null,
+    }
+  }
+  hits.sort(
+    (a, b) =>
+      Number(b.dishMatch) - Number(a.dishMatch) ||
+      a.eta_minutes - b.eta_minutes ||
+      b.rating - a.rating ||
+      a.dishes[0].total_paise - b.dishes[0].total_paise ||
+      a.restaurant_id.localeCompare(b.restaurant_id)
+  )
+  return {
+    restaurants: hits.slice(cursor, end).map(({ dishMatch: _m, ...rest }) => rest),
+    next_cursor: end < hits.length ? end : null,
+  }
+}

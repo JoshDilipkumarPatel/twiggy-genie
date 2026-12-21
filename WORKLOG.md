@@ -1,0 +1,44 @@
+# Engineering Decisions and Worklog
+
+## Key Architectural Decisions
+- **D01 — Single Commerce & Policy Authority:** REST, `/mcp`, and Genie all route through `src/commerce/` and `src/policy.ts`. Safety, pricing (integer paise), locking, and lifecycle rules live in server code, never prompts.
+- **D02 — Stateless Streamable HTTP MCP:** Use the official `@modelcontextprotocol/sdk` (`StreamableHTTPServerTransport`), exact 8 required tool names, strict Zod input/output schemas, and `POST /api/eval/token` isolated eval identities.
+- **D03 — Server-Bound Consent & High-Value Gate:** Previews are expiring, version-bound nonces hashed at rest. In Genie, `place_order` and `cancel_order` are withheld from the LLM and gated behind explicit authenticated user approvals (two distinct approvals above ₹2,000), sealed with HKDF + AES-256-GCM.
+- **D04 — Honest, Reproducible Evaluation:** Run all 40 official intents end-to-end through Genie and `/mcp` on an isolated official test DB; separate narrow heuristics, automated semantic suitability, catalog feasibility, safety violations, and supplemental live guardrail checks; never mask failures or fabricate costs.
+- **D05 — Local-First Isolation:** Separate Docker PostgreSQL containers for synthetic regression tests, official tests, and dev, plus TLS-verified `DATABASE_URL` support for cloud deployment. Keep official archive, secrets, logs, and screenshots out of Git.
+
+## Milestones
+### 2026-12-21 — Phase 0: Design & Threat Modeling
+- Documented system architecture (`ARCHITECTURE.md`), threat model (`SECURITY.md`), data contract (`docs/DATA_CONTRACT.md`), and evaluation plan (`docs/EVAL_PLAN.md`).
+- Audited MCP specification, OWASP agent security controls, and PostgreSQL transactional locking semantics (`docs/RESEARCH.md`).
+
+### 2026-12-21 — Phase 1: Data Layer, Auth & Commerce Core
+- Built deterministic synthetic regression fixtures (`fixtures/synthetic/`) and official v1 archive importer (`src/data/official.ts`) with strict JSON/CSV parity and SHA-256 digest verification (`c05d33d4d9099778d618b759b38c6c995690047e83b50cb12ba56ad35ce5c68f`).
+- Implemented isolated PostgreSQL migrations (`migrations/001`–`006`), `scrypt` auth, session rotation, CSRF, canonical lock ordering (`profiles -> carts -> previews -> orders`), integer-paise arithmetic, 10x concurrent placement idempotency, and timestamp-based order lifecycle simulation.
+
+### 2026-12-21 — Phase 2 & 3: Remote MCP Server, Genie & React Workspace
+- Implemented stateless `/mcp` with official TypeScript SDK, `POST /api/eval/token`, origin/host validation, and protocol version negotiation (`2025-11-25` and `2025-03-26`).
+- Implemented Genie chat server (`src/genie/`), NDJSON streaming chat, SSE live order tracking, and React 19 + Vite 8 workspace (`web/`).
+
+### 2026-12-21 — Phase 4: UTF-8 Repair, M6 Evaluation & Discovery Separation
+- Repaired UTF-8 mojibake across source, UI, and docs; added explicit `charset=utf-8` on NDJSON/SSE streams and automated UTF-8/mojibake tests (`tests/encoding.test.ts`).
+- Built end-to-end 40-intent M6 evaluation (`scripts/eval.ts`, `scripts/eval-heuristics.ts`) separating narrow heuristics, automated semantic rubric, catalog feasibility audit, safety violations, and supplemental live guardrail checks.
+- Fixed quantity-aware discovery for multi-unit budgets (`#8`, `#22`, `#36`), named-restaurant + dish selection, general meal-course ranking (`#14`, `#21`, `#23`, `#35` shifted from snacks/plain rice to mains), discovery-vs-order separation (`"Suggest..."` stays read-only with follow-up selection), and a React duplicate-reply render race in `web/main.tsx`.
+
+### 2026-12-21 — Phase 5: P0–P2 Hardening, Streaming LLM Agent & Deployment Readiness
+- **P0.1:** Fixed silent dairy (`milk`) allergy deletion in `web/account.tsx` by sharing canonical allergen `{ code, label }` definitions, `DELIVERY_FEE_PAISE`, and `HIGH_VALUE_THRESHOLD_PAISE` in `src/policy-constants.ts` (verified via API and Playwright Edit Profile round-trip tests).
+- **P0.2:** Upgraded `src/genie/planner.ts` and `src/genie/flow.ts` with a real bounded multi-turn LLM tool-calling loop (`groq`, `openai`, `gemini`, `ollama`) exposing only the 6 non-committing MCP tools, redacting `confirmation_id`, streaming NDJSON replies incrementally, and tracking tokens/USD cost; fixed offline regex traps (`"I don't want anything spicy"`, `"rated 4.5+"`, `"no hurry"`, `"without onion"`, inclusive `"under"`/`"below"`, `"remove <dish>"`).
+- **P0.3:** Eliminated the SSE `/api/orders/events` N+1 `FOR UPDATE` lock storm via read-only batched `listUserOrders()`, an in-process order event bus, 15s heartbeats, and immediate session-revocation disconnect.
+- **P0.4:** Unblocked cloud deployment with managed `DATABASE_URL` query parameter + verified TLS parsing (`src/db.ts`), `TRUST_PROXY` per-client IP rate limiting + local `localhost:<port>` support (`src/web-auth.ts`), and OWASP `N=32768` `scrypt` sizing + per-email login throttling (`src/accounts.ts`).
+- **P1.5–P1.7:** Separated lock-free read-only tool queries (`readContext`, `quoteReadOnly`, `trackOrderReadOnly`) from write locks, upgraded search to tokenized dish+cuisine / restaurant matching (preventing cross-field false positives like `Chicken Kathi Roll` at `Biryani Express 93`), cleared ephemeral cart caps on `operation: 'clear'`, added suggestion TTL (10 min), fixed named-restaurant + dish suggestions and multi-item swap budget checks, enriched MCP error payloads, and narrowed `MOJIBAKE_RE` so valid accented text passes.
+- **P2.8–P2.10:** Hardened frontend cart resync on `CART_CHANGED`, isolated `EditProfile` errors, guarded `Modal` for StrictMode, stopped pinning terminal orders in active chat flows, added redacted structured server error logs, added migration `007_request_keys_created_at.sql` + 24h cleanup, reformatted minified modules into readable TypeScript, and reconciled all docs.
+
+### Release verification
+
+- Added session-bound external assistant access and disconnect controls. Tested web-to-MCP profile sharing, revocation and logout.
+- Replaced cart clearing on quantity increases with one constrained edit. Added a regression for preserving the entire cart on failure.
+- Added Romanized Hindi request handling, time-based meal prompts and browser speech controls. Dictation populates a draft and requires explicit sending.
+- Verified the 40-intent suite and five supplemental checks. Used MCP Inspector against a temporary HTTPS endpoint and kept the official ZIP outside the public snapshot.
+
+## AI Assistance Disclosure
+AI coding assistants were used during architecture drafting, implementation, code review, and automated test generation. All architectural decisions, safety invariants, catalog audits, and final verification outputs were reviewed and verified by running local typecheck, build, unit/official integration tests, proxy checks, 40-intent evaluation, and Playwright browser tests directly against PostgreSQL.

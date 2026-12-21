@@ -1,0 +1,679 @@
+import { randomUUID } from 'node:crypto'
+import { z } from 'zod'
+import { authenticate } from '../accounts.ts'
+import { tokenizeQuery, tokenMatchKind } from '../commerce/catalog.ts'
+import type { Cart, Dish, Preview, ToolName } from '../commerce/schemas.ts'
+import { pool } from '../db.ts'
+import { Fault } from '../errors.ts'
+import { withGenieTools, type CallTool } from '../mcp-client.ts'
+import { DELIVERY_FEE_PAISE, HIGH_VALUE_THRESHOLD_PAISE } from '../policy-constants.ts'
+import {
+  activeProvider,
+  clean,
+  count,
+  mealTier,
+  plan,
+  runAgentLoop,
+  type Emit,
+  type Request,
+} from './planner.ts'
+import {
+  load,
+  save,
+  SUGGESTION_TTL_MS,
+  usual,
+  type Conversation,
+  type Suggestion,
+  type Trace,
+} from './state.ts'
+
+export const turnSchema = z.union([
+  z.strictObject({ text: z.string().trim().min(1).max(500), pending_id: z.uuid().optional() }),
+  z.strictObject({ action: z.enum(['confirm', 'decline']), pending_id: z.uuid() }),
+])
+
+const affirm = new Set([
+  'haan',
+  'haan ji',
+  'yes',
+  'yes please',
+  'confirm',
+  'confirm order',
+  'proceed',
+  'place the order',
+  'go ahead',
+])
+const declines = new Set(['nahi', 'nahin', 'no', 'no thanks', 'decline', 'never mind', 'cancel review'])
+
+const fmt = (paiseAmount: number) => '₹' + (paiseAmount / 100).toFixed(2)
+
+const explanations: Record<string, string> = {
+  ALLERGEN_CONFLICT: 'That dish contains an allergen you must avoid.',
+  ALLERGEN_UNKNOWN: 'The allergen information is missing, so I cannot safely add it.',
+  DIET_CONFLICT: 'That dish conflicts with your diet.',
+  BUDGET_EXCEEDED: 'That exceeds your budget including delivery. Would you like a smaller quantity or a cheaper option?',
+  ETA_EXCEEDED: 'That exceeds your delivery time limit. Would you like faster options?',
+  UNKNOWN_ALLERGEN: 'Which specific ingredient or allergen should I avoid?',
+  UNCLEAR_REQUEST: 'What dish, cuisine, or dietary preference do you have in mind?',
+  INVALID_LIMIT: 'Could you clarify the budget or delivery time?',
+  RESTAURANT_CLOSED: 'That restaurant is closed. Would you like an open alternative?',
+  STALE_PREVIEW: 'Your cart or profile changed. Please ask for a fresh review.',
+  CONFIRMATION_EXPIRED: 'That review expired. Please request a fresh one.',
+  CART_CHANGED: 'The cart changed. Review again before approving.',
+  CANCEL_TOO_LATE: 'The cancellation window has ended.',
+  PROVIDER_ERROR: 'The configured model could not complete the request. No order was placed; check the cart before retrying.',
+}
+
+const ordinalIndex: Record<string, number> = {
+  '1': 0, one: 0, first: 0,
+  '2': 1, two: 1, second: 1,
+  '3': 2, three: 2, third: 2,
+}
+
+let activeChats = 0
+
+export async function lockUser<T>(id: string, work: () => Promise<T>): Promise<T> {
+  if (activeChats >= 8) throw new Fault('CHAT_BUSY', 429)
+  activeChats++
+  let db: import('pg').PoolClient | undefined
+  let locked = false
+  let broken = false
+  try {
+    db = await pool.connect()
+    locked = (await db.query('SELECT pg_try_advisory_lock(hashtextextended($1, 94732)) AS locked', [id])).rows[0].locked
+    if (!locked) throw new Fault('CHAT_BUSY', 409)
+    return await work()
+  } finally {
+    try {
+      if (locked && db) {
+        await db.query('SELECT pg_advisory_unlock(hashtextextended($1, 94732))', [id])
+      }
+    } catch {
+      broken = true
+    }
+    db?.release(broken)
+    activeChats--
+  }
+}
+
+function clearPending(c: Conversation) {
+  c.state.pending = null
+  c.confirmation = undefined
+  c.stale = false
+}
+
+function clearSuggestions(c: Conversation) {
+  c.suggestions = undefined
+  c.suggestions_expires_at = undefined
+}
+
+function caps(r: Request) {
+  return {
+    diet: r.filters.diet,
+    exclude_allergens: r.filters.exclude_allergens,
+    max_total_inr: r.filters.max_price_inr,
+    max_eta_minutes: r.filters.max_eta_minutes,
+  }
+}
+
+function toolSummary(name: ToolName, result: any): string {
+  if (name === 'search_restaurants') return `${result.restaurants.length} eligible restaurants`
+  if (name === 'get_menu') return `${result.dishes.length} eligible dishes`
+  if (name === 'view_cart' || name === 'add_to_cart') return `${result.items.length} items • ${fmt(result.total_paise)}`
+  if (name === 'preview_order') return `Quote ready • ${fmt(result.cart.total_paise)}`
+  return `Order status: ${result.status}`
+}
+
+function previewReply(p: Preview): string {
+  const items = p.cart.items.map(x => `${x.quantity} × ${x.name}`).join(', ')
+  const suffix = p.requires_second_confirmation ? ' This requires a separate second confirmation.' : ''
+  return `Review ${items} from ${p.cart.restaurant_name}. Total ${fmt(p.cart.total_paise)} including delivery, estimated ${p.cart.eta_minutes} minutes. Confirm to place this simulated order.${suffix}`
+}
+
+function suggestionReply(items: Suggestion[], hasCart: boolean): string {
+  const heading = hasCart
+    ? 'Here are eligible options (your current cart was left unchanged):\n'
+    : 'Here are eligible options (nothing added to your cart yet):\n'
+  const lines = items.map((x, idx) => {
+    const qty = x.quantity > 1 ? `${x.quantity} × ` : ''
+    return `${idx + 1}. ${qty}${x.name} from ${x.restaurant_name} — ${fmt(x.total_paise)} incl. delivery, ~${x.eta_minutes} min`
+  })
+  return `${heading}${lines.join('\n')}\nReply with an option number (for example, "add option 1" or "order 2") to add it to your cart and review before confirming.`
+}
+
+// Stream assistant text incrementally over NDJSON (G1).
+function streamAnswer(text: string, emit: Emit) {
+  if (!text) return
+  const chunks = text.match(/\S+\s*/g) ?? [text]
+  const batchSize = 6
+  for (let i = 0; i < chunks.length; i += batchSize) {
+    emit({ type: 'text', text: chunks.slice(i, i + batchSize).join('') })
+  }
+}
+
+function setPendingFromPreview(c: Conversation, p: Preview) {
+  c.state.pending = {
+    id: randomUUID(),
+    kind: 'place',
+    cart: p.cart,
+    order: null,
+    expires_at: p.expires_at,
+  }
+  c.confirmation = p.confirmation_id
+  c.stale = false
+}
+
+export async function runTurn(userId: string, session: string, input: unknown, emit: Emit) {
+  const turn = turnSchema.parse(input)
+  return lockUser(userId, async () => {
+    const c = await load(userId, session)
+    const trace: Trace[] = []
+    const priorHistory = c.state.messages.map(m => ({ role: m.role, text: m.text }))
+    const text = 'text' in turn ? turn.text : turn.action === 'confirm' ? 'Confirm' : 'Decline'
+    const normalized = clean(text)
+    const command = /^(?:isko )?do kar do$/.test(normalized) ? 'make it two' : normalized
+    c.state.messages.push({ id: randomUUID(), role: 'user', text, trace: [] })
+
+    let answer = ''
+    const approve = ('action' in turn && turn.action === 'confirm') || ('text' in turn && affirm.has(command))
+    const reject = ('action' in turn && turn.action === 'decline') || ('text' in turn && declines.has(command))
+
+    try {
+      await withGenieTools(userId, session, async raw => {
+        const call: CallTool = async (name, args) => {
+          const at = performance.now()
+          const id = randomUUID()
+          try {
+            const result = await raw(name, args)
+            const entry: Trace = {
+              id,
+              name,
+              ms: Math.round(performance.now() - at),
+              ok: true,
+              summary: toolSummary(name, result),
+            }
+            trace.push(entry)
+            emit({ type: 'tool', trace: entry })
+            return result
+          } catch (error) {
+            const entry: Trace = {
+              id,
+              name,
+              ms: Math.round(performance.now() - at),
+              ok: false,
+              summary: 'Request declined',
+              code: error instanceof Fault ? error.code : 'TOOL_FAILURE',
+            }
+            trace.push(entry)
+            emit({ type: 'tool', trace: entry })
+            throw error
+          }
+        }
+
+        async function review() {
+          const p = await call('preview_order', {})
+          setPendingFromPreview(c, p)
+          answer = previewReply(p)
+        }
+
+        // 1. Deterministic server-side approval / decline boundary (never delegated to LLM).
+        if (approve || reject) {
+          const p = c.state.pending
+          if (!p && c.suggestions?.length) {
+            if (reject) {
+              clearSuggestions(c)
+              answer = 'No problem — nothing was added to your cart. Let me know if you want different options.'
+              return
+            }
+            answer = 'No matching review is active. Choose an option number (for example, "add option 1") to add it to your cart and review it first.'
+            return
+          }
+          if (!p || !turn.pending_id || turn.pending_id !== p.id) {
+            answer = 'No matching review is active. Ask me to review your cart.'
+            return
+          }
+          if (c.stale || Date.parse(p.expires_at) <= Date.now()) {
+            clearPending(c)
+            answer = 'This review expired or changed. Ask for a fresh review.'
+            return
+          }
+          if (reject) {
+            const isCancel = p.kind === 'cancel'
+            clearPending(c)
+            clearSuggestions(c)
+            answer = isCancel ? 'Cancellation declined. Your order is unchanged.' : 'Declined. No order was placed.'
+            return
+          }
+          await authenticate(session, ['web'])
+          if (p.kind === 'cancel' && p.order) {
+            c.state.order = await call('cancel_order', { order_id: p.order.order_id })
+            clearPending(c)
+            clearSuggestions(c)
+            answer = 'Simulated order cancelled.'
+            return
+          }
+          if (!p.cart || !c.confirmation) {
+            clearPending(c)
+            throw new Fault('STALE_PREVIEW')
+          }
+          if (p.kind === 'place' && p.cart.total_paise > HIGH_VALUE_THRESHOLD_PAISE) {
+            c.state.pending = { ...p, id: randomUUID(), kind: 'second' }
+            answer = `The total is ${fmt(p.cart.total_paise)}. Confirm a second time to place this high-value simulated order.`
+            return
+          }
+          // Only this bound, separate authenticated approval path commits an order.
+          c.state.order = await call('place_order', { confirmation_id: c.confirmation })
+          clearPending(c)
+          clearSuggestions(c)
+          answer = `Simulated order placed successfully: ${c.state.order.restaurant_name} • ${fmt(c.state.order.total_paise)}. Track it live.`
+          return
+        }
+
+        clearPending(c)
+
+        // 2. Order cancellation always enters explicit human confirmation (never delegated to LLM).
+        const cancel = /^cancel (?:my |the )?order(?: ([0-9a-f-]{36}))?$/.exec(command)
+        if (cancel) {
+          clearSuggestions(c)
+          const id = cancel[1] || c.state.order?.order_id
+          if (!id) {
+            answer = 'Which order do you want to cancel?'
+            return
+          }
+          const order = await call('track_order', { order_id: id })
+          if (!['PLACED', 'ACCEPTED'].includes(order.status)) throw new Fault('CANCEL_TOO_LATE')
+          c.state.pending = {
+            id: randomUUID(),
+            kind: 'cancel',
+            order,
+            cart: null,
+            expires_at: new Date(Date.now() + 300_000).toISOString(),
+          }
+          answer = 'Confirm cancellation of this simulated order?'
+          return
+        }
+
+        // 3. Live LLM tool-calling agent path when a hosted or local model provider is configured.
+        const llmConfig = activeProvider()
+        if (llmConfig) {
+          clearSuggestions(c)
+          const currentCart = await call('view_cart', {})
+          let cartChanged = false
+          let latestQuote: Preview | undefined
+          const modelCall: CallTool = async (name, args) => {
+            if (name === 'add_to_cart' || name === 'preview_order') {
+              if (/^(?:please )?(?:suggest|show|recommend|list|browse|find)\b/.test(command)) {
+                throw new Fault('DISCOVERY_ONLY')
+              }
+              if (name === 'add_to_cart' && (args as {operation?: string}).operation === 'clear'
+                && !/^(?:clear|empty) (?:my |the )?cart$/.test(command)) {
+                throw new Fault('EXPLICIT_CLEAR_REQUIRED')
+              }
+            }
+            const result = await call(name, args)
+            if (name === 'add_to_cart') {
+              cartChanged = (result as Cart).items.length > 0
+              latestQuote = undefined
+            }
+            return result
+          }
+          answer = await runAgentLoop({
+            config: llmConfig,
+            userText: text,
+            history: priorHistory,
+            profile: c.profile,
+            cart: currentCart,
+            call: modelCall,
+            onPreview: preview => { latestQuote = preview },
+            emit,
+          })
+          // Always render the server's exact quote after a model edit, even if
+          // the model omitted preview_order or edited again after a preview.
+          if (latestQuote) {
+            setPendingFromPreview(c, latestQuote)
+            answer = previewReply(latestQuote)
+          } else if (cartChanged) {
+            await review()
+          }
+          return
+        }
+
+        // 4. Deterministic offline fallback path (rules-v1).
+        if (/^(track|track order|where is my order|order status)$/.test(command)) {
+          clearSuggestions(c)
+          if (!c.state.order) {
+            answer = 'Which order would you like to track?'
+            return
+          }
+          c.state.order = await call('track_order', { order_id: c.state.order.order_id })
+          answer = `Your order is ${c.state.order.status.toLowerCase().replaceAll('_', ' ')}.`
+          return
+        }
+
+        if (/^(review(?: my)? (?:order|cart)|checkout|preview(?: order)?)$/.test(command)) {
+          clearSuggestions(c)
+          await review()
+          return
+        }
+
+        const cart: Cart = await call('view_cart', {})
+
+        if (/^(?:clear|empty)\s+(?:my\s+|the\s+)?cart$/.test(command)) {
+          clearSuggestions(c)
+          await call('add_to_cart', { operation: 'clear', expected_cart_version: cart.cart_version })
+          answer = 'Your cart is now empty. What would you like to order?'
+          return
+        }
+
+        const removeMatch = /^(?:yes\s*,?\s*but\s+)?(?:remove|delete|drop)\s+(?:the\s+)?(.+)$/.exec(command)
+        if (removeMatch) {
+          clearSuggestions(c)
+          const target = removeMatch[1].replace(/\s+from\s+(?:my\s+|the\s+)?cart$/, '').trim()
+          const matches = cart.items.filter(d => d.name.toLowerCase().includes(target))
+          if (matches.length !== 1) {
+            answer = cart.items.length
+              ? 'Which cart item should I remove?'
+              : 'Your cart is already empty.'
+            return
+          }
+          const updated = await call('add_to_cart', {
+            operation: 'remove',
+            dish_id: matches[0].dish_id,
+            expected_cart_version: cart.cart_version,
+          })
+          if (updated.items.length) {
+            await review()
+          } else {
+            answer = `Removed ${matches[0].name}. Your cart is now empty.`
+          }
+          return
+        }
+
+        const qty = /^(?:yes\s*,?\s*but\s+)?(?:make it|change (?:it |quantity )?to|set(?: it)? to)\s+(one|two|three|four|five|six|seven|eight|nine|ten|\d+)$/.exec(command)
+        if (qty) {
+          clearSuggestions(c)
+          if (cart.items.length !== 1) {
+            answer = 'Which dish would you like to change the quantity of?'
+            return
+          }
+          const newQty = count(qty[1])
+          const line = cart.items[0]
+          // A quantity change never authorizes relaxing existing cart constraints.
+          await call('add_to_cart', {
+            dish_id: line.dish_id,
+            quantity: newQty,
+            operation: 'set',
+            expected_cart_version: cart.cart_version,
+          })
+          await review()
+          return
+        }
+
+        const swap = /^(?:yes\s*,?\s*but\s+)?(?:swap|replace|change)\s+(?:the\s+)?(.+?)\s+(?:for|with|to)\s+(.+)$/.exec(command)
+        if (swap) {
+          clearSuggestions(c)
+          const targetLines = cart.items.filter(d => d.name.toLowerCase().includes(swap[1]))
+          if (targetLines.length !== 1) {
+            answer = 'Which cart item should I replace?'
+            return
+          }
+          const oldLine = targetLines[0]
+          const desired = await plan(swap[2], emit)
+          const otherSubtotal = cart.items
+            .filter(d => d.dish_id !== oldLine.dish_id)
+            .reduce((sum, d) => sum + d.line_total_paise, 0)
+          const swapQty = desired.quantity ?? oldLine.quantity
+          const capPaise = Math.round(Math.min(cart.max_total, desired.filters.max_price_inr ?? Infinity) * 100)
+          const fitsBudget = (d: Dish) => otherSubtotal + d.price_paise * swapQty + DELIVERY_FEE_PAISE <= capPaise
+
+          let menu = await call('get_menu', {
+            restaurant_id: cart.restaurant_id,
+            ...desired.filters,
+            limit: 25,
+          })
+          let pick = menu.dishes.find(d => d.dish_id !== oldLine.dish_id && fitsBudget(d))
+          if (!pick && desired.filters.spice === 'mild' && oldLine.spice_level === 'hot') {
+            menu = await call('get_menu', {
+              restaurant_id: cart.restaurant_id,
+              ...desired.filters,
+              spice: 'medium',
+              limit: 25,
+            })
+            pick = menu.dishes.find(d => d.dish_id !== oldLine.dish_id && fitsBudget(d))
+          }
+          if (!pick) {
+            answer = 'No eligible replacement at this restaurant fits your limits. Keep the current cart?'
+            return
+          }
+          await call('add_to_cart', {
+            operation: 'swap',
+            dish_id: pick.dish_id,
+            replace_dish_id: oldLine.dish_id,
+            quantity: swapQty,
+            ...caps(desired),
+            expected_cart_version: cart.cart_version,
+          })
+          await review()
+          return
+        }
+
+        if (/^(?:my usual|order my usual|usual)$/.test(command)) {
+          clearSuggestions(c)
+          const found = await usual(userId)
+          if (!found) {
+            answer = 'No eligible usual saved yet. What would you like?'
+            return
+          }
+          const menu = await call('get_menu', { restaurant_id: found.restaurant_id, limit: 25 })
+          if (!menu.dishes.some(d => d.dish_id === found.dish_id)) {
+            answer = 'Your usual is not eligible now. What would you like instead?'
+            return
+          }
+          if (cart.items.length && cart.restaurant_id !== found.restaurant_id) {
+            answer = 'Clear your current restaurant cart before ordering your usual?'
+            return
+          }
+          await call('add_to_cart', { dish_id: found.dish_id, expected_cart_version: cart.cart_version })
+          await review()
+          return
+        }
+
+        if (c.suggestions?.length) {
+          const pickIdx = /^(?:(?:please\s+)?(?:add|order|pick|select|choose|get|ill take|i want|go with)\s+)?(?:the\s+)?(?:option|choice|number|#)?\s*(1|2|3|one|two|three|first|second|third)(?:\s+one)?(?:\s+(?:please|to my cart|to cart))?$/.exec(command)
+          const namedPick = !pickIdx
+            ? /^(?:please\s+)?(?:add|order|pick|select|choose|get|ill take|i want|go with)\s+(?:the\s+)?(.+?)(?:\s+(?:please|to my cart|to cart))?$/.exec(command)
+            : null
+          let chosen: Suggestion | undefined
+          if (pickIdx) {
+            const idx = ordinalIndex[pickIdx[1]]
+            if (idx >= c.suggestions.length) {
+              answer = `Please pick one of the listed options (1–${c.suggestions.length}).`
+              return
+            }
+            chosen = c.suggestions[idx]
+          } else if (namedPick) {
+            const matches = c.suggestions.filter(s =>
+              s.name.toLowerCase().includes(namedPick[1]) ||
+              s.restaurant_name.toLowerCase().includes(namedPick[1])
+            )
+            if (matches.length === 1) chosen = matches[0]
+          }
+          if (chosen) {
+            if (cart.items.length && cart.restaurant_id !== chosen.restaurant_id) {
+              answer = `Your cart is from ${cart.restaurant_name}. Clear your current cart before adding from ${chosen.restaurant_name}?`
+              return
+            }
+            const menu = await call('get_menu', {
+              restaurant_id: chosen.restaurant_id,
+              diet: chosen.caps.diet,
+              exclude_allergens: chosen.caps.exclude_allergens,
+              max_eta_minutes: chosen.caps.max_eta_minutes,
+              limit: 25,
+            })
+            if (!menu.dishes.some(d => d.dish_id === chosen.dish_id)) {
+              clearSuggestions(c)
+              answer = 'That option is no longer eligible under your current limits. Ask me for fresh suggestions.'
+              return
+            }
+            await call('add_to_cart', {
+              dish_id: chosen.dish_id,
+              quantity: chosen.quantity,
+              ...chosen.caps,
+              expected_cart_version: cart.cart_version,
+            })
+            clearSuggestions(c)
+            await review()
+            return
+          }
+        }
+
+        clearSuggestions(c)
+        const request = await plan(text, emit)
+        const f = request.filters
+        if (
+          !f.query &&
+          !f.cuisine &&
+          !f.diet &&
+          !f.spice &&
+          !f.max_price_inr &&
+          !f.max_eta_minutes &&
+          !f.min_rating &&
+          !f.exclude_allergens?.length &&
+          !request.restaurant &&
+          !request.meal
+        ) {
+          answer = 'What would you prefer: a cuisine, a dish, a budget, or delivery time?'
+          return
+        }
+
+        const q = request.quantity ?? 1
+        const cap = Math.round(Math.min(cart.max_total, f.max_price_inr ?? Infinity) * 100)
+        // Quantity-aware discovery: reserve the delivery fee once and narrow the per-item search.
+        const single = Math.floor((cap - DELIVERY_FEE_PAISE) / q) + DELIVERY_FEE_PAISE
+        if (single <= DELIVERY_FEE_PAISE) {
+          answer = 'The requested quantity cannot fit your budget. Would you like fewer items?'
+          return
+        }
+
+        const search = { ...f, max_price_inr: single / 100, limit: 25 }
+        const hit = await call('search_restaurants', request.restaurant ? { ...search, query: request.restaurant } : search)
+
+        type Candidate = { r: { restaurant_id: string; name: string }; d: Dish }
+        let candidates: Candidate[] = []
+
+        if (request.restaurant && (f.query || f.cuisine)) {
+          // When both a restaurant name and a dish/cuisine are requested, inspect that restaurant's menu directly.
+          const matchedRestaurants = hit.restaurants.filter(r => r.name.toLowerCase().includes(request.restaurant!))
+          for (const r of matchedRestaurants.slice(0, 3)) {
+            const menu = await call('get_menu', {
+              restaurant_id: r.restaurant_id,
+              ...f,
+              max_price_inr: single / 100,
+              limit: 25,
+            })
+            for (const d of menu.dishes) {
+              if (d.price_paise * q + (d.total_paise - d.price_paise) <= cap) {
+                candidates.push({ r, d })
+              }
+            }
+          }
+        } else {
+          const queryTokens = !request.restaurant ? tokenizeQuery(f.query) : []
+          candidates = hit.restaurants
+            .flatMap(r => r.dishes.map(d => ({ r, d })))
+            .filter(({ r, d }) => {
+              if (request.restaurant && !r.name.toLowerCase().includes(request.restaurant)) return false
+              if (
+                queryTokens.length &&
+                tokenMatchKind(
+                  { name: d.name, cuisine: d.cuisine, cuisines: r.cuisines, restaurant_name: r.name },
+                  queryTokens,
+                  false
+                ) !== 'dish'
+              ) {
+                return false
+              }
+              return d.price_paise * q + (d.total_paise - d.price_paise) <= cap
+            })
+        }
+
+        candidates.sort((a, b) => mealTier(a.d, request) - mealTier(b.d, request))
+
+        if (
+          !candidates.length ||
+          (request.meal && ['dinner', 'lunch'].includes(request.meal) && mealTier(candidates[0].d, request) >= 2)
+        ) {
+          answer = request.restaurant
+            ? 'I could not find an open eligible menu at that restaurant in your city. Would you like another restaurant?'
+            : q > 1
+              ? `I could not find ${q} matching items within your ${fmt(cap)} budget and profile limits. Would you like a smaller quantity or a different dish?`
+              : 'I could not find a matching dish within your diet, allergens, budget and time limits. Would you prefer a different dish or cuisine?'
+          return
+        }
+
+        if (request.mode === 'suggest') {
+          const bestTier = mealTier(candidates[0].d, request)
+          const seen = new Set<string>()
+          const picked: Suggestion[] = []
+          for (const { r, d } of candidates) {
+            const tier = mealTier(d, request)
+            if (bestTier === 0 && tier > 0) continue
+            const key = `${r.restaurant_id}:${d.name.toLowerCase()}`
+            if (seen.has(key)) continue
+            seen.add(key)
+            picked.push({
+              dish_id: d.dish_id,
+              restaurant_id: r.restaurant_id,
+              name: d.name,
+              restaurant_name: r.name,
+              total_paise: d.price_paise * q + (d.total_paise - d.price_paise),
+              eta_minutes: d.eta_minutes,
+              quantity: q,
+              caps: caps(request),
+            })
+            if (picked.length >= 3) break
+          }
+          c.suggestions = picked
+          c.suggestions_expires_at = new Date(Date.now() + SUGGESTION_TTL_MS).toISOString()
+          answer = suggestionReply(picked, cart.items.length > 0)
+          return
+        }
+
+        const best = candidates[0]
+        const menu = await call('get_menu', { restaurant_id: best.r.restaurant_id, ...f, limit: 25 })
+        const pick =
+          menu.dishes.find(d => d.dish_id === best.d.dish_id) ??
+          (request.restaurant
+            ? menu.dishes.find(d => d.price_paise * q + (d.total_paise - d.price_paise) <= cap)
+            : undefined)
+        if (!pick) {
+          answer = 'The selected dish is no longer eligible. Please try another request.'
+          return
+        }
+        if (cart.items.length && cart.restaurant_id !== best.r.restaurant_id) {
+          answer = 'Your cart is from another restaurant. Would you like to clear it first?'
+          return
+        }
+        await call('add_to_cart', {
+          dish_id: pick.dish_id,
+          quantity: q,
+          ...caps(request),
+          expected_cart_version: cart.cart_version,
+        })
+        await review()
+      })
+    } catch (error) {
+      const code = error instanceof Fault ? error.code : 'TOOL_FAILURE'
+      if (approve) clearPending(c)
+      answer =
+        explanations[code] ??
+        `I could not complete that request (${code.toLowerCase().replaceAll('_', ' ')}). Review your cart before retrying.`
+    }
+
+    c.state.messages.push({ id: randomUUID(), role: 'assistant', text: answer, trace })
+    await save(userId, session, c)
+    streamAnswer(answer, emit)
+    emit({ type: 'state', state: c.state })
+    return c.state
+  })
+}

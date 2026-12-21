@@ -1,0 +1,110 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 680 394" fill="none" stroke="#153d31" stroke-width="5" stroke-linecap="round" stroke-linejoin="round">
+  <defs>
+    <g id="bloom">
+      <path fill="#ec5031" stroke="none" d="M0-8C-18-30 18-30 0-8C13-33 31-2 7-4C34-8 20 24 7 5C19 31-19 31-1 7C-15 30-32-2-7 3C-34 5-17-29 0-8Z"/>
+      <circle r="6" fill="#ffcf54" stroke-width="3"/>
+    </g>
+    <g id="sprig" stroke-width="3.5">
+      <path d="M0 0Q13-18 33-28"/>
+      <path fill="#6a9a53" d="M6-8Q-2-25 14-32Q20-18 6-8ZM14-15Q33-14 34-29Q18-32 14-15Z"/>
+    </g>
+    <path id="flash" fill="#fffaf0" stroke-width="3.5" d="M0-23Q2-2 17 0Q2 2 0 23Q-2 2-17 0Q-2-2 0-23Z"/>
+  </defs>
+
+  <!-- Banana leaf and shadow -->
+  <path fill="#153d31" stroke="none" d="M55 330C149 308 545 305 624 333C710 365 446 382 278 378C113 374-6 350 55 330Z"/>
+  <path fill="#6a9a53" d="M334 341Q362 282 447 233L455 241L455 228Q494 204 554 194L555 217L567 191Q612 182 669 182Q663 214 645 247L615 256L638 259Q623 290 588 312L563 314L575 322Q495 371 334 341Z"/>
+  <path stroke-width="3.5" d="M347 338Q520 298 650 197M489 294L484 232M534 270L542 211M581 241L600 198M508 287L583 302M550 261L609 267"/>
+  <path stroke="#bbcf76" stroke-width="5" d="M374 332Q546 284 645 203"/>
+
+  <!-- Enamel tiffin and carrying handle -->
+  <g transform="rotate(-5 330 189)">
+    <path fill="#6a9a53" d="M225 126V70Q225 29 267 29H389Q435 29 435 70V126H419V70Q419 45 389 45H267Q241 45 241 70V126Z"/>
+    <rect x="270" y="19" width="118" height="35" rx="15" fill="#153d31"/>
+    <path stroke="#6a9a53" stroke-width="5" d="M283 30H355M367 30H372"/>
+    <path fill="#fff3d0" d="M209 216H450V306C450 350 209 350 209 306Z"/>
+    <path fill="#f7be63" stroke="none" d="M429 227H447V305Q442 330 361 333Q429 323 429 298Z"/>
+    <path d="M210 296C210 336 449 336 449 296M212 248C237 275 419 277 447 248" stroke-width="4"/>
+    <use href="#bloom" transform="translate(330 297)"/>
+    <use href="#bloom" transform="translate(256 288) rotate(12) scale(.86)"/>
+    <use href="#bloom" transform="translate(403 288) rotate(-12) scale(.86)"/>
+    <path fill="#6a9a53" stroke-width="2.5" d="M282 281Q301 282 299 295Q285 295 282 281ZM295 299Q300 310 310 309Q306 298 295 299ZM376 281Q357 282 359 295Q373 295 376 281ZM363 299Q358 310 348 309Q352 298 363 299Z"/>
+    <path fill="#6a9a53" d="M203 217C238 240 422 240 456 217V237C418 268 240 268 203 237Z"/>
+    <path d="M227 240Q250 251 329 251" stroke="#cddc91" stroke-width="4"/>
+    <path fill="#fa603a" d="M209 109H450V217C440 250 218 250 209 217Z"/>
+    <path fill="#d13b29" stroke="none" d="M212 126H447V215Q437 234 360 237Q422 229 422 206V148C351 161 253 154 212 142Z"/>
+    <path stroke="#ffab69" stroke-width="6" d="M237 155V181M237 193V196"/>
+    <path fill="#f5ae47" d="M209 109C211 74 282 76 329 76S448 76 450 109Z"/>
+    <path fill="#fff3d0" d="M199 111C200 85 457 85 459 111V127C445 153 209 150 199 127Z"/>
+    <path d="M208 111C241 127 421 127 449 111" stroke-width="3.5"/>
+    <path stroke="#fff" stroke-width="6" d="M247 105Q286 100 311 101"/>
+    <path fill="#153d31" d="M198 123L220 130V229L198 219ZM460 123L438 130V229L460 219Z"/>
+    <path fill="#ffcf54" d="M193 134L225 145V196L193 183ZM465 134L433 145V196L465 183Z"/>
+    <path stroke-width="6" d="M203 153L214 157M455 153L444 157"/>
+
+    <!-- Face -->
+    <g fill="#153d31" stroke="none">
+      <ellipse cx="288" cy="181" rx="10" ry="15"/>
+      <ellipse cx="372" cy="181" rx="10" ry="15"/>
+      <circle cx="291" cy="176" r="3.2" fill="#fffaf0"/>
+      <circle cx="375" cy="176" r="3.2" fill="#fffaf0"/>
+      <ellipse cx="267" cy="200" rx="14" ry="7" fill="#ffb676"/>
+      <ellipse cx="393" cy="200" rx="14" ry="7" fill="#ffb676"/>
+    </g>
+    <path d="M306 196C319 222 342 222 354 196" stroke-width="7"/>
+  </g>
+
+  <!-- Hot idlis in a brass bowl -->
+  <path fill="#df8629" d="M23 269C22 222 246 223 249 269C246 333 194 355 135 355C67 355 31 329 23 269Z"/>
+  <path fill="#ffcf54" d="M22 269C22 229 248 229 249 269C249 311 22 311 22 269Z"/>
+  <path fill="#fffaf0" d="M44 251C21 209 75 169 114 188C150 206 144 260 88 267Z"/>
+  <path fill="#f9de9a" stroke="none" d="M45 247Q64 190 110 189Q140 199 139 226L74 267Z"/>
+  <path fill="#fffaf0" d="M112 254C92 210 137 164 175 175C218 189 219 241 189 260Z"/>
+  <path fill="#f9de9a" stroke="none" d="M118 245Q116 214 137 201Q186 193 203 225Q207 246 187 256Z"/>
+  <path fill="#fffaf0" d="M71 271C51 245 89 213 128 218C167 223 187 263 158 284Z"/>
+  <path fill="#fffaf0" d="M151 286C136 239 190 200 221 226C237 238 238 266 224 275Z"/>
+  <path stroke-width="3.5" d="M54 226l2-3M69 205l1-1M81 205h2M147 192l2-1M164 201l2 2M132 205h1M93 242l1-1M105 236l4 1M122 246l1 1M200 235h2M191 246l2 1"/>
+  <use href="#sprig" transform="translate(122 227) rotate(-48) scale(.88)"/>
+  <path fill="#ffcf54" d="M23 266C37 303 231 303 249 266L245 289C218 327 52 327 27 289Z"/>
+  <path stroke="#ffe985" stroke-width="5" d="M51 292Q72 301 112 302M128 303H134M60 319Q75 331 101 334"/>
+  <path stroke-width="4" d="M174 337L186 327M190 333L202 323M207 326L217 316"/>
+  <g stroke-width="6">
+    <path d="M84 163C107 131 53 135 80 95M135 151C160 115 106 111 138 72"/>
+    <path stroke="#fffaf0" d="M95 162C117 132 65 131 93 97M147 151C172 116 119 113 151 74"/>
+  </g>
+
+  <!-- Rolled dosa on the leaf -->
+  <g transform="rotate(-22 528 279)">
+    <path fill="#ffcf54" d="M431 219Q501 222 601 216C660 230 667 326 627 333L441 335Z"/>
+    <path fill="#f5a735" stroke="none" d="M469 240Q525 229 552 243Q560 253 585 244Q625 240 640 260Q663 318 625 331L452 332Z"/>
+    <path fill="#ec8731" stroke="none" d="M475 291Q491 284 528 289Q542 277 585 286Q616 275 649 289Q649 323 625 331L460 332Z"/>
+    <path d="M485 313C502 318 518 310 546 313C592 319 630 303 647 313" stroke-width="4"/>
+    <path stroke-width="5" stroke="#fff2bd" d="M480 232Q511 229 540 231M553 231H559"/>
+    <path fill="#ffcf54" d="M430 219C481 209 510 324 453 335C400 346 377 231 430 219Z"/>
+    <path fill="#b54e23" d="M434 238C461 230 486 312 449 317C417 321 403 245 434 238Z"/>
+    <path fill="#f5a735" stroke-width="4" d="M422 249Q445 237 456 294Q441 271 424 282Q417 262 422 249Z"/>
+    <path stroke="#b54e23" stroke-width="5" d="M496 260l4-1M512 274h1M529 251h2M547 272l5-2M578 259h1M589 271l2 2M606 248l1-1M620 267h3M537 301h2M584 300l4-3M609 296h2"/>
+  </g>
+
+  <!-- Coconut chutney, curry leaves and mustard seeds -->
+  <path fill="#ec5031" d="M310 326C310 292 436 292 436 326Q432 374 373 374Q314 374 310 326Z"/>
+  <ellipse cx="373" cy="326" rx="63" ry="22" fill="#fff3d0"/>
+  <use href="#sprig" transform="translate(369 333) rotate(17) scale(.83)"/>
+  <path stroke-width="5" d="M343 323h1M356 329h1M362 318h1M400 332h1M406 324h1"/>
+  <path stroke="#ffb676" stroke-width="4" d="M336 354Q348 360 360 360"/>
+
+  <!-- A flying chilli -->
+  <g transform="rotate(8 554 109)">
+    <path fill="#ec5031" d="M490 141C544 151 546 33 604 85C637 118 543 199 490 141Z"/>
+    <path fill="#6a9a53" d="M572 74Q587 72 594 78Q602 55 624 50Q640 49 632 62Q607 66 605 86Q618 94 614 111L598 98L583 108L586 90L564 86Z"/>
+    <path stroke="#ffb676" stroke-width="6" d="M521 146Q545 141 560 110"/>
+    <path d="M533 95L522 85M549 77L545 61M619 136L633 131" stroke-width="4"/>
+  </g>
+  <use href="#flash" transform="translate(185 47) rotate(-12)"/>
+  <use href="#flash" transform="translate(38 158) rotate(12) scale(.82)"/>
+  <use href="#flash" transform="translate(496 47) rotate(9) scale(.72)"/>
+  <use href="#flash" transform="translate(638 149) rotate(16) scale(.68)"/>
+  <use href="#sprig" transform="translate(28 80) rotate(6) scale(1.25)"/>
+  <use href="#sprig" transform="translate(481 212) rotate(-10) scale(.94)"/>
+  <path stroke-width="7" d="M115 41h1M179 130h1M463 84h1M654 86h1M539 178h1M633 323h1"/>
+</svg>

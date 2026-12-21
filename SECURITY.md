@@ -1,0 +1,39 @@
+# Twiggy Genie — Security Design and Threat Model
+
+**Status:** Local implementation verified against automated unit, MCP, Genie, proxy, evaluation, and Playwright browser tests. This is not a formal third-party security certification. Persistent hosting, live managed TLS database, and live LLM provider benchmarking remain pre-release gates.
+
+## Assets, Actors and Boundaries
+- **Assets:** Account credentials/sessions, bearer tokens, delivery addresses, diet/allergen safety profiles, carts/previews/orders, provider API keys, official catalog archive, and service availability.
+- **Actors:** Authenticated web user, external MCP host, Genie LLM provider, malicious catalog author, another tenant, unauthenticated attacker, automated evaluator, operator.
+- **Trust boundaries:** Browser ↔ Express API, MCP host ↔ `/mcp`, Genie ↔ LLM provider, archive import ↔ catalog DB, commerce service ↔ PostgreSQL, order simulator ↔ SSE stream. Only explicit authenticated user intent can authorize sensitive actions (`place_order`, `cancel_order`); model output and catalog text never grant authority.
+
+## Threat Model and Implemented Controls
+1. **Broken tenant isolation / IDOR (critical):** Principal is always derived from verified session cookie or bearer token, never from a request/tool `user_id` parameter. All cart, preview, order, chat, and SSE queries are owner-scoped with composite FKs. Cross-owner IDs return non-enumerating errors (`INVALID_CONFIRMATION`, `ORDER_NOT_FOUND`).
+2. **Token forgery, reuse, and leakage (critical):** 256-bit random opaque tokens hashed with SHA-256 at rest (`credentials.token_hash`), audience-scoped (`web`, `mcp`, `genie`, `assistant`), expiring, and revocable (`parent_hash` cascades web logout to internal Genie and external member grants and immediately closes active SSE streams via the revocation event bus). HttpOnly, SameSite=Strict cookies (`Secure` on HTTPS), CSRF Origin + `X-Twiggy-Request` checks, and `Cache-Control: no-store`.
+3. **Unauthorized checkout and replay (critical):** Previews bind `(user_id, channel, cart_version, policy_version, snapshot_hash, total_paise, expires_at)`. `place_order` revalidates under row locks using the DB clock and consumes the nonce once via `UNIQUE (user_id, confirmation_hash)`. In Genie, the LLM is strictly limited to 6 non-committing tools (`place_order` and `cancel_order` are withheld and rejected with `TOOL_NOT_ALLOWED`); `confirmation_id` is redacted from LLM tool outputs and sealed server-side with HKDF + AES-256-GCM. Above ₹2,000, Genie enforces two distinct authenticated user approvals; external MCP enforces a separate `high_value_confirmation_id`.
+4. **Allergen and diet violations (critical):** Immutable profile `diet`, canonical `allergens`, `city`, and `budget_paise` are enforced in server code at discovery, cart edit, preview, and placement. Canonical allergen codes (`milk`, `peanut`, `tree_nut`, `egg`, `soy`, `gluten`, `shellfish`, `wheat`, `sesame`, `mustard`, `fish`) are shared between backend and React UI (`src/policy-constants.ts`) so Edit Profile saves never drop saved allergies (fixing silent dairy/`milk` deletion). Unknown allergen metadata fails closed (`ALLERGEN_UNKNOWN`).
+5. **Budget, fee, and ETA manipulation (critical):** All prices and fees (`DELIVERY_FEE_PAISE = 2_000`) use integer paise (`paise()` rejects lossy floats/overflow). Profile `budget_paise` is immutable to tools; ephemeral cart-level caps persist across edits and clear cleanly on `operation: 'clear'` without deadlocking clients or relaxing profile caps.
+6. **Indirect prompt injection (critical):** Raw restaurant descriptions are never selected by commerce queries or returned by MCP tools. The LLM only receives sanitized structured tool outputs, sanitized profile summary (city/diet/allergens/budget, never street address or tokens), and bounded history. Tested against real injected catalog rows (`R058 Dosa Darbar 58`, `R041 Dosa House 41`, `R111 Sweet Co 111`).
+7. **Race conditions and partial failures (high):** Mutating transactions acquire locks in canonical order (`profiles -> carts -> previews -> orders`) with `FOR SHARE OF r, d` on catalog items; read-only tools and SSE snapshots avoid `FOR UPDATE` row locks. `orders` transitions use `FOR UPDATE SKIP LOCKED` and `UNIQUE (order_id, status)`. Concurrent placements (`10x`) and concurrent cancellations produce exactly one order/event.
+8. **Password and session abuse (high):** OWASP interactive `scrypt` (`N=32768, r=8, p=1`, ~32 MB; legacy `N=131072` hashes remain readable) with memory-bounded concurrency cap (`6`), per-email login failure throttling, and per-IP Express rate limiting (`TRUST_PROXY` configurable for reverse proxies).
+9. **Eval endpoint abuse (high):** `POST /api/eval/token` mints isolated expiring (`1h` token, `2h` user) `eval` identities only, rate-limited (`90/min`), strict schema-validated, with zero web member access.
+10. **DoS, resource exhaustion, and cost bounds (high):** Bounded request bodies (`32kb`), bounded pagination (`limit <= 25`), bounded chat workers (`8` concurrent advisory locks), bounded LLM rounds (`6`) and MCP calls (`12` per turn), explicit `GENIE_MAX_HOSTED_CALLS` cap, bounded SSE connections (`3` per user) using event-driven push + 15s heartbeats instead of polling lock storms, and 24-hour `request_keys` cleanup (`migration 007`).
+11. **Logging and data privacy (high):** Unhandled server errors emit structured JSON logs with `request_id`, `method`, `path`, `error_name`, `pg_code`, and redacted messages/stacks (stripping Bearer tokens, cookies, passwords, and API keys), while returning generic `{ error: 'SERVICE_ERROR', request_id }` to clients.
+12. **Transport and database TLS (high):** Production requires HTTPS `PUBLIC_ORIGIN` and TLS-verified `DATABASE_URL` (`rejectUnauthorized: true`, rejecting `sslmode=disable|allow|prefer|no-verify`, supporting `DATABASE_CA_CERT` / `PGSSLROOTCERT`).
+
+## Verified Security & Abuse-Case Coverage
+Automated tests (`npm test`, `npm run test:official`, `scripts/proxy-check.ts`, `scripts/eval.ts`, `scripts/browser-check.ts`) verify:
+- Cross-tenant cart, preview, placement, tracking, and cancellation rejection across REST and `/mcp`.
+- Forged, expired, revoked, wrong-audience, and replayed tokens; cascading web logout revocation (including immediate SSE disconnect).
+- Allergen alias normalization, dairy (`milk`) Edit Profile round-trip preservation, unknown allergen metadata fail-closed, diet conflicts, closed restaurants, and cross-city rejection.
+- 10 concurrent placement retries yielding 1 order; cart/profile/price/open-status changes invalidating previews; >₹2,000 two-step confirmation; compound-yes edit guard (`"yes, but make it two"` and `"yes, but swap..."`).
+- Real injected catalog descriptions (`R058`, `R041`, `R111`) during both ordering and suggestion modes.
+- LLM 6-tool allowlist, `confirmation_id` redaction from tool results, and `TOOL_NOT_ALLOWED` rejection of LLM `place_order` attempts (`tests/provider.test.ts`).
+- `TRUST_PROXY=1` per-client `X-Forwarded-For` rate-limit isolation and strict `Host` enforcement (`scripts/proxy-check.ts`).
+- Managed `DATABASE_URL` query parameter validation with verified TLS enforcement (`tests/accounts.test.ts`).
+
+## Remaining Limitations & Pre-Release Gates
+- Simulated commerce only: no real payments or deliveries, and dataset allergen tags cannot establish real-world kitchen cross-contamination safety.
+- External MCP `confirmation_id` / `high_value_confirmation_id` attest quote binding, not cryptographic proof of human presence on third-party MCP hosts.
+- Live hosted LLM providers (`groq`, `openai`, `gemini`) are mock-tested; live provider quality, cost, and injection resilience must be benchmarked with real credentials before public launch.
+- A temporary HTTPS proxy passed an Inspector cart read. Production hosting, database TLS and persistent availability need separate validation.

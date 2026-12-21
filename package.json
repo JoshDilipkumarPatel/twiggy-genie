@@ -1,0 +1,45 @@
+{
+  "name": "twiggy-genie",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=24.12"
+  },
+  "scripts": {
+    "fixtures": "node src/data/generate.ts",
+    "setup": "node src/setup.ts",
+    "setup:test": "node src/setup.ts --test",
+    "typecheck": "tsc --noEmit",
+    "test": "node scripts/test.ts",
+    "start": "node src/server.ts",
+    "build": "vite build",
+    "eval": "node scripts/eval.ts",
+    "test:official": "node scripts/test-official.ts"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "1.32.3",
+    "cookie": "2.0.2",
+    "csv-parse": "7.0.3",
+    "csv-stringify": "6.9.0",
+    "express": "5.3.0",
+    "express-rate-limit": "8.7.6",
+    "fflate": "0.8.4",
+    "helmet": "9.0.0",
+    "lucide-react": "1.94.0",
+    "pg": "8.23.1",
+    "react": "19.3.1",
+    "react-dom": "19.3.1",
+    "zod": "4.6.7"
+  },
+  "devDependencies": {
+    "@types/express": "5.0.6",
+    "@types/node": "24.19.5",
+    "@types/pg": "8.23.1",
+    "@types/react": "19.3.4",
+    "@types/react-dom": "19.3.0",
+    "playwright": "1.66.1",
+    "typescript": "7.1.2",
+    "vite": "8.4.4"
+  }
+}

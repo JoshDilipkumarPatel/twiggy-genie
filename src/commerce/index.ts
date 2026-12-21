@@ -1,0 +1,94 @@
+import type { z } from 'zod'
+import { pool, tx } from '../db.ts'
+import { Fault } from '../errors.ts'
+import { editCart, expectVersion, lockCart, quote, quoteReadOnly, readContext, reset } from './cart.ts'
+import { discover } from './catalog.ts'
+import { place, preview } from './checkout.ts'
+import { getOrder, notifyOrderChange, trackOrderReadOnly } from './orders.ts'
+import { inputs, outputs, type Channel, type ToolName } from './schemas.ts'
+
+export { inputs, outputs } from './schemas.ts'
+export type { Cart, Channel, Dish, Order, Preview, ToolName } from './schemas.ts'
+export { advanceOrders, listUserOrders } from './orders.ts'
+
+function parse<T extends ToolName>(name: T, args: unknown) {
+  const result = inputs[name].safeParse(args)
+  if (!result.success) throw new Fault('INVALID_ARGUMENTS')
+  return result.data as z.infer<(typeof inputs)[T]>
+}
+
+export function runTool<T extends ToolName>(
+  userId: string,
+  name: T,
+  args: unknown,
+  channel?: Channel
+): Promise<z.infer<(typeof outputs)[T]>>
+export async function runTool(
+  userId: string,
+  name: ToolName,
+  args: unknown,
+  channel: Channel = 'external'
+) {
+  if (!Object.hasOwn(inputs, name)) throw new Fault('UNKNOWN_TOOL', 404)
+
+  // Read-only tools avoid FOR UPDATE row locks and lazy cart inserts.
+  if (name === 'search_restaurants') {
+    const ctx = await readContext(userId)
+    return outputs.search_restaurants.parse(await discover(pool, ctx.profile, ctx.state, parse(name, args)))
+  }
+  if (name === 'get_menu') {
+    const filters = parse(name, args)
+    const ctx = await readContext(userId)
+    return outputs.get_menu.parse(await discover(pool, ctx.profile, ctx.state, filters, filters.restaurant_id))
+  }
+  if (name === 'view_cart') {
+    parse(name, args)
+    const ctx = await readContext(userId)
+    return outputs.view_cart.parse(await quoteReadOnly(ctx))
+  }
+  if (name === 'track_order') {
+    const { order_id } = parse(name, args)
+    return outputs.track_order.parse(await trackOrderReadOnly(userId, order_id))
+  }
+
+  // Mutating and commit tools acquire canonical row locks inside a transaction.
+  const validated = await tx(async db => {
+    const ctx = await lockCart(db, userId)
+    let result: unknown
+    switch (name) {
+      case 'add_to_cart':
+        result = await editCart(ctx, parse(name, args))
+        break
+      case 'preview_order':
+        result = await preview(ctx, channel, parse(name, args))
+        break
+      case 'place_order':
+        result = await place(ctx, channel, parse(name, args))
+        break
+      case 'cancel_order': {
+        const { order_id, idempotency_key } = parse(name, args)
+        result = await getOrder(db, userId, order_id, true, idempotency_key)
+        break
+      }
+    }
+    // Invalid service output must abort the whole transaction before commit.
+    return outputs[name].parse(result)
+  })
+
+  if (name === 'cancel_order' && 'status' in validated && validated.status !== 'CANCELLED') {
+    throw new Fault('CANCEL_TOO_LATE', 409)
+  }
+  if (name === 'place_order' || name === 'cancel_order') {
+    notifyOrderChange(userId)
+  }
+  return validated
+}
+
+// Authenticated, explicit first-party action. This is deliberately not an MCP tool.
+export async function resetCart(userId: string, expected_cart_version: number) {
+  return tx(async db => {
+    const ctx = await lockCart(db, userId)
+    expectVersion(ctx.state, expected_cart_version)
+    return outputs.view_cart.parse(await reset(ctx))
+  })
+}

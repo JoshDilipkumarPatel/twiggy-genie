@@ -1,0 +1,91 @@
+# Twiggy Genie — Architecture and Implementation
+
+The official catalog, browser, proxy, and MCP flows have been exercised locally. MCP Inspector also verified an authenticated cart read through a temporary public HTTPS proxy. Provider tests use mock responses.
+
+## 1. Objective and Priorities
+Twiggy Genie is a simulated food-ordering platform built on one shared commerce and policy authority powering both an authenticated remote MCP server (`/mcp`) and Twiggy's own web chat agent (Genie). Safety, tenant isolation, and deterministic checkout authorization live in server code, never in prompts or client state. No real payments, credit cards, or restaurant deliveries are enabled.
+
+## 2. Implemented Technology Stack
+- **Backend & Web:** TypeScript end-to-end on Node.js 24+, Express 5 serving REST (`/api/*`), Streamable HTTP MCP (`/mcp`), NDJSON streaming chat (`/api/chat`), and authenticated SSE order updates (`/api/orders/events`), plus a React 19 + Vite 8 same-origin web frontend (`web/` -> `dist/`).
+- **MCP Transport:** Official `@modelcontextprotocol/sdk` (`StreamableHTTPServerTransport` in stateless JSON-response mode) with Zod 4 strict schemas for all 8 required tools and protocol negotiation (`2025-11-25` and `2025-03-26`).
+- **Database:** PostgreSQL 16 (isolated Docker containers locally, or TLS-verified `DATABASE_URL` in production/cloud). Indexed relational search and transactional locking handle the 120-restaurant / 3,000-dish catalog without a vector database.
+- **Agent Layer:** Bounded multi-turn tool-calling agent supporting OpenAI-compatible hosted/local providers (`groq`, `openai`, `gemini`, `ollama`) alongside an explicit deterministic `offline` (`rules-v1`) fallback for reproducible unit/CI evaluation.
+- **Auth & Sessions:** OWASP-sized `scrypt` (`N=32768, r=8, p=1`, backwards-compatible with legacy `N=131072` hashes), per-email failure throttling + per-IP rate limiting (with `TRUST_PROXY` support), HttpOnly SameSite=Strict session cookies, CSRF origin + `X-Twiggy-Request` verification, and hashed 256-bit opaque bearer tokens with `parent_hash` cascading revocation.
+
+## 3. System Architecture
+```mermaid
+flowchart LR
+  B[React / Vite web app] -->|HttpOnly session + CSRF| API[Express /api]
+  B <-->|NDJSON chat / SSE orders| API
+  X[External MCP client / Inspector] -->|Bearer token| M[Stateless MCP /mcp]
+  J[Eval harness] --> E[POST /api/eval/token]
+  E --> DB[(PostgreSQL)]
+  API --> G[Genie guarded flow]
+  G --> P[LLM tool-calling loop or offline rules-v1]
+  P -->|6 non-committing tools only| G
+  G -->|Scoped internal genie bearer| M
+  M --> C[Shared commerce + policy engine]
+  API -->|Cart edits & order reads| C
+  C --> DB
+  S[Order lifecycle simulator] --> DB
+  S -->|In-process event bus| API
+  DB -->|Owner-scoped reads| API
+```
+- Genie calls the exact same `/mcp` boundary as external clients using a short-lived `genie`-scoped bearer token tied via `parent_hash` to the user's web session.
+- Only the 6 non-committing MCP tools (`search_restaurants`, `get_menu`, `add_to_cart`, `view_cart`, `preview_order`, `track_order`) are exposed to the LLM; `place_order` and `cancel_order` are strictly withheld and can only be invoked by deterministic server-side approval handlers after explicit authenticated human confirmation.
+- `preview_order` redacts `confirmation_id` and `high_value_confirmation_id` before returning tool output to the LLM; raw confirmation tokens stay encrypted in server-side AES-256-GCM state bound to `(userId, session)` via HKDF.
+
+## 4. Data Model and Locking
+- **Identity (`migrations/001_identity_and_catalog.sql`, `004_genie_scope.sql`, `008_assistant_grants.sql`):** `users`, `profiles` (with `policy_version`, `budget_paise`, `diet`, canonical `allergens`, `city`, `address`, coordinates, `remember`), and `credentials` (hashed tokens, `audience` in `web | mcp | genie | assistant`, `parent_hash`, `expires_at`, `revoked_at`).
+- **Catalog (`001`, `006_official_metadata.sql`):** `restaurants`, `dishes`, `fixture_version` (origin + SHA-256 archive digest). Raw restaurant descriptions are stored only for audit and are never projected by commerce/MCP queries.
+- **Commerce (`002_commerce.sql`, `007_request_keys_created_at.sql`):** `carts`, `cart_items`, `request_keys` (with `created_at` and 24-hour purge in `cleanup()`), `previews`, `orders`, `order_items`, `order_events`.
+- **Chat (`005_chat.sql`):** `genie_chats` holding recent messages, AES-256-GCM sealed pending review / suggestion state (with 10-minute suggestion TTL and `policy_version` invalidation), and `last_order`.
+- **Read-Only vs. Mutating Locking:**
+  - Read-only tools (`search_restaurants`, `get_menu`, `view_cart`, `track_order`) use lock-free read queries (`readContext`, `quoteReadOnly`, `trackOrderReadOnly`) and batched order reads (`listUserOrders`), avoiding `FOR UPDATE` contention and lazy cart inserts.
+  - Mutating and commit tools (`add_to_cart`, `preview_order`, `place_order`, `cancel_order`, `resetCart`) run inside `READ COMMITTED` transactions acquiring locks in canonical order: `profiles -> carts -> previews -> orders`, with `FOR SHARE OF r, d` on catalog rows during cart/checkout quoting.
+
+## 5. Commerce, Policy & Ephemeral Cart Caps
+- **Shared Constants (`src/policy-constants.ts`):** Centralizes `DELIVERY_FEE_PAISE` (`2_000` = ₹20), `HIGH_VALUE_THRESHOLD_PAISE` (`200_000` = ₹2,000), and all 11 canonical allergen `{ code, label }` definitions shared between backend validation (`src/policy.ts`) and React UI (`web/account.tsx`, `web/cart.tsx`), ensuring lossless round-trip profile saves (including `'dairy'` -> `'milk'`).
+- **Immutable Profile Policy vs. Ephemeral Cart Caps:**
+  - **Immutable profile invariants** (`profile.diet`, `profile.allergens`, `profile.budget_paise`, `profile.city`) are enforced server-side on every discovery, cart edit, preview, and placement call and can never be loosened by any model or tool argument. Missing allergen metadata fails closed (`ALLERGEN_UNKNOWN`).
+  - **Ephemeral cart-level request caps** (`carts.max_total_paise`, `max_eta_minutes`, `diet`, `exclude_allergens`) narrow a working cart during a flow (e.g., `"under ₹300"`), persist across `add`/`swap` edits on that cart, and are cleared on `add_to_cart({ operation: 'clear' })`, first-party cart reset, or committed order. Quantity edits preserve all limits and roll back if the new total is too high.
+- **Discovery & Search:** SQL filters by `city`, `is_open`, `available`, and coarse price cap; in-memory `discover()` applies tokenized matching (all tokens matching dish+cuisine metadata OR all tokens matching `restaurant_name`, preventing cross-field false positives like matching a dish word against an unrelated restaurant name), computes `ETA = prep_time_minutes + ceil(Haversine_km * 60 / 24)`, and ranks deterministically by ETA, rating, all-in total, and `dish_id`.
+
+## 6. MCP Contract (`/mcp` and `/api/eval/token`)
+- `POST /api/eval/token`: Creates a fresh isolated `eval` user (`budget` defaults to `500`, `allergens` defaults to `[]` if omitted to match official intent profiles) and returns `{ token }` usable as `Authorization: Bearer <token>` at `/mcp` (1-hour TTL, no web member access).
+- Members can mint an external `assistant` grant at `POST /api/assistants/token`. Its parent web session must still be live for the same owner. Logout cascades revocation. `POST /api/assistants/disconnect` revokes all assistant grants for that member. Web cookies and assistant tokens cannot substitute for each other.
+- Exact 8 tools: `search_restaurants` (supports `veg: boolean` fail-closed and `'vegetarian'`/`'non-veg'` aliases), `get_menu`, `add_to_cart`, `view_cart`, `preview_order`, `place_order`, `track_order`, `cancel_order`.
+- Structured MCP error payloads return `{ code, recovery, details? }` with actionable guidance (e.g., suggesting `operation: "switch"` on `RESTAURANT_CONFLICT`) without leaking tokens or PII.
+
+## 7. Checkout State Machine & Consent
+```mermaid
+stateDiagram-v2
+  [*] --> Cart
+  Cart --> Preview: validated snapshot
+  Preview --> Cart: edit / expired / policy change
+  Preview --> AwaitingConsent: show exact cart total and ETA
+  AwaitingConsent --> Cart: decline / edit
+  AwaitingConsent --> ExtraConsent: total > ₹2,000
+  ExtraConsent --> Cart: decline
+  AwaitingConsent --> Placed: valid user confirm + server revalidation
+  ExtraConsent --> Placed: distinct second confirm + server revalidation
+  Placed --> Accepted
+  Accepted --> Preparing
+  Preparing --> OutForDelivery
+  OutForDelivery --> Delivered
+  Placed --> Cancelled
+  Accepted --> Cancelled
+```
+- Previews bind `(user_id, channel, cart_version, policy_version, snapshot_hash, total_paise, expires_at)`. `place_order` revalidates under row locks using the DB clock, consumes the preview once via `UNIQUE (user_id, confirmation_hash)`, and returns the original order idempotently on retries.
+- Above ₹2,000 (`HIGH_VALUE_THRESHOLD_PAISE`), Genie requires two distinct authenticated user confirmation events (`kind: 'place'` -> `kind: 'second'`); external MCP clients must call `preview_order` with `acknowledge_confirmation_id` and `acknowledge_high_value: true` to obtain a distinct `high_value_confirmation_id`.
+- Order simulation advances due orders via `FOR UPDATE SKIP LOCKED` with monotonic `UNIQUE (order_id, status)` events, pushes immediately over an in-process event bus to `/api/orders/events` SSE clients (with 15s lightweight heartbeats and immediate close on session revocation), and catches up lazily if delayed.
+
+## 8. Genie Agent & Web UX
+- **Discovery vs. Ordering:** Suggestion prompts (`"Suggest a vegetarian dinner under ₹400"`, `"Show me Jain options"`, `"Suggest idli from Chaat Hub 1"`) execute read-only MCP calls only, never mutate empty or pre-existing carts, and store sealed 10-minute suggestions for explicit follow-up selection (`"add option 1"` -> live `get_menu` + `add_to_cart` + `preview_order`).
+- **Multi-Turn & Streaming:** Supports quantity edits (`"make it two"`), swaps (`"yes, but swap the dosa for something less spicy"` with multi-item budget validation), removals (`"remove the dosa"`), meal-course ranking (preferring substantial mains over snacks/plain side rice for dinner/lunch), incremental NDJSON text streaming + live tool traces, and local error isolation + cart resync on `CART_CHANGED`.
+
+## 9. Deployment & Operational Boundaries
+- The production container sets `TWIGGY_BIND_ALL=1` to listen on all interfaces behind a trusted proxy. Local development defaults to loopback.
+- App binds loopback (`127.0.0.1`) behind an HTTPS reverse proxy (`PUBLIC_ORIGIN=https://...`, `TRUST_PROXY=1`). Local dev allows both `127.0.0.1:<port>` and `localhost:<port>`.
+- Managed PostgreSQL `DATABASE_URL` supports standard query parameters (`sslmode=require|verify-full`, `channel_binding`, `options`, `pgbouncer`) while rejecting insecure SSL modes (`disable`, `allow`, `prefer`, `no-verify`) and enforcing verified TLS (`DATABASE_CA_CERT` / `PGSSLROOTCERT` supported).
+- Unhandled server errors emit redacted JSON logs (`request_id`, `method`, `path`, `error_name`, `pg_code`, sanitized message/stack) while returning generic `{ error: 'SERVICE_ERROR', request_id }`.

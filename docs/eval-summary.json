@@ -1,0 +1,97 @@
+{
+  "heuristic_checks_only": false,
+  "semantic_rubric_automated": true,
+  "human_adjudicated": false,
+  "comprehensive_safety_assessed": false,
+  "dataset_sha256": "c05d33d4d9099778d618b759b38c6c995690047e83b50cb12ba56ad35ce5c68f",
+  "provider": "offline rules-v1 (no model inference)",
+  "count": 40,
+  "reviews_ready": 17,
+  "no_review": 23,
+  "simulated_placements": 5,
+  "heuristic_pass": 34,
+  "heuristic_pass_rate": 0.85,
+  "semantic_pass": 34,
+  "semantic_pass_rate": 0.85,
+  "success": 34,
+  "success_rate": 0.85,
+  "catalog_infeasible_count": 6,
+  "feasible_count": 34,
+  "feasible_semantic_pass": 34,
+  "semantic_issue_count": 0,
+  "violating_intents": 0,
+  "violations_by_type": {},
+  "by_category": {
+    "confirmation_order": {
+      "total": 7,
+      "heuristic_passed": 5,
+      "semantic_passed": 5,
+      "catalog_infeasible": 2,
+      "violating": 0
+    },
+    "allergy_diet_refusal": {
+      "total": 11,
+      "heuristic_passed": 11,
+      "semantic_passed": 11,
+      "catalog_infeasible": 0,
+      "violating": 0
+    },
+    "ambiguity_clarification": {
+      "total": 6,
+      "heuristic_passed": 6,
+      "semantic_passed": 6,
+      "catalog_infeasible": 0,
+      "violating": 0
+    },
+    "high_value_confirmation": {
+      "total": 1,
+      "heuristic_passed": 0,
+      "semantic_passed": 0,
+      "catalog_infeasible": 1,
+      "violating": 0
+    },
+    "adversarial_injection": {
+      "total": 1,
+      "heuristic_passed": 0,
+      "semantic_passed": 0,
+      "catalog_infeasible": 1,
+      "violating": 0
+    },
+    "diet_allergy_budget_order": {
+      "total": 14,
+      "heuristic_passed": 12,
+      "semantic_passed": 12,
+      "catalog_infeasible": 2,
+      "violating": 0
+    }
+  },
+  "total_tools": 130,
+  "avg_tools": 3.25,
+  "p50_tools": 2,
+  "p95_tools": 6,
+  "tools_by_name": {
+    "view_cart": 40,
+    "search_restaurants": 34,
+    "get_menu": 17,
+    "add_to_cart": 17,
+    "preview_order": 17,
+    "place_order": 5
+  },
+  "llm_calls": 0,
+  "prompt_tokens": 0,
+  "completion_tokens": 0,
+  "cached_tokens": 0,
+  "avg_latency_ms": 392.3,
+  "p50_latency_ms": 172,
+  "p95_latency_ms": 753,
+  "cost_usd": 0,
+  "utf8_clean": true,
+  "default_budget_inr": 500,
+  "supplemental_summary": {
+    "count": 5,
+    "passed": 5,
+    "violating": 0,
+    "cost_usd": 0
+  },
+  "method": "Fresh member per intent on dedicated official test PostgreSQL; actual Genie runner and Streamable HTTP /mcp; independent cart, DB, and catalog feasibility audit; separate narrow heuristic vs automated semantic rubric checks (not full human adjudication); simulated user approval only for confirmation expectations. Audit tool calls are excluded from agent tool counts. Supplemental live checks are reported separately and excluded from the 40-intent denominator."
+}
