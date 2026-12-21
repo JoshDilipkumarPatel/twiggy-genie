@@ -31,6 +31,7 @@ export function useOrders(expired: () => void, lastOrder?: Order | null) {
     let active = true
     let polling = false
     let timer: number | undefined
+    let watchdog: number | undefined
     let loading = false
     async function refresh() {
       if (loading) return
@@ -48,23 +49,33 @@ export function useOrders(expired: () => void, lastOrder?: Order | null) {
         loading = false
       }
     }
-    void refresh()
-    source.addEventListener('orders', event => {
-      const snapshot: Order[] = JSON.parse(event.data)
-      polling = false
-      window.clearInterval(timer)
-      setConnection('Live')
-      setOrders(previous => latest(previous, snapshot))
-    })
-    source.onerror = () => {
-      if (polling) return
+    function fallback() {
+      if (!active || polling) return
       polling = true
       setConnection('Reconnecting…')
       void refresh()
       timer = window.setInterval(refresh, 5000)
     }
+    function received() {
+      window.clearTimeout(watchdog)
+      // Some proxies send 200 and then buffer the event stream without errors.
+      watchdog = window.setTimeout(fallback, 22000)
+    }
+    void refresh()
+    watchdog = window.setTimeout(fallback, 3500)
+    source.addEventListener('orders', event => {
+      const snapshot: Order[] = JSON.parse(event.data)
+      received()
+      polling = false
+      window.clearInterval(timer)
+      setConnection('Live')
+      setOrders(previous => latest(previous, snapshot))
+    })
+    source.addEventListener('heartbeat', received)
+    source.onerror = fallback
     return () => {
       active = false
+      window.clearTimeout(watchdog)
       source.close()
       window.clearInterval(timer)
     }

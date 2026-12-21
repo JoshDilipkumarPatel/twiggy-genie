@@ -1,9 +1,10 @@
 FROM node:24-bookworm-slim AS build
 WORKDIR /app
 COPY package*.json ./
-RUN npm ci --no-audit --no-fund
+RUN --mount=type=cache,id=twiggy-genie-npm,target=/root/.npm \
+    npm ci --no-audit --no-fund --prefer-offline --maxsockets=6 --fetch-timeout=45000 --fetch-retries=2
 COPY . .
-RUN npm run typecheck && npm run build && npm prune --omit=dev
+RUN npm run typecheck && npm run build && npm prune --omit=dev --no-audit --no-fund
 
 FROM node:24-bookworm-slim
 WORKDIR /app

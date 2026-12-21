@@ -40,6 +40,10 @@ try {
       line.dispatchEvent(new Event('end'))
     }
   })
+  // Reproduce a proxy that opens a stream but never forwards its events.
+  await page.addInitScript(() => {
+    Object.defineProperty(window, 'EventSource', { value: class extends EventTarget { close() {} } })
+  })
   await page.goto('http://127.0.0.1:4335')
   await page.getByRole('heading', { name: 'Welcome back.' }).waitFor()
   await page.screenshot({ path: shotDir + '/01-access.png' })
@@ -134,6 +138,8 @@ try {
     (await pool.query('SELECT count(*)::int n FROM orders o JOIN users u ON o.user_id=u.id WHERE u.email=$1', [email])).rows[0].n,
     1
   )
+  await page.locator('.timeline [role=status]').filter({hasText:/Accepted|Preparing|On the way|Delivered/})
+    .waitFor({timeout: 35000})
   assert.equal(errors.length, 0, errors.join('\n'))
   console.log('Browser: signup, Edit Profile dairy preservation, suggestion-only, order preview, explicit confirmation, order timeline, UTF-8 DOM and DB state verified; no page errors.')
 } finally {

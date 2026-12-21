@@ -96,7 +96,7 @@ export function genieRoutes() {
         await authenticate(session, ['web'])
         if (closed) return
         if (heartbeatOnly) {
-          res.write(': heartbeat\n\n')
+          res.write('event: heartbeat\ndata: {}\n\n')
         } else {
           const snapshot = JSON.stringify(await listUserOrders(userId))
           if (closed) return
@@ -104,7 +104,7 @@ export function genieRoutes() {
             lastSnapshot = snapshot
             res.write(`event: orders\ndata: ${snapshot}\n\n`)
           } else {
-            res.write(': heartbeat\n\n')
+            res.write('event: heartbeat\ndata: {}\n\n')
           }
         }
         if (res.writableLength > 262_144) closeStream()

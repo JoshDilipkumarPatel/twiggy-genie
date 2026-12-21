@@ -78,13 +78,14 @@ stateDiagram-v2
 ```
 - Previews bind `(user_id, channel, cart_version, policy_version, snapshot_hash, total_paise, expires_at)`. `place_order` revalidates under row locks using the DB clock, consumes the preview once via `UNIQUE (user_id, confirmation_hash)`, and returns the original order idempotently on retries.
 - Above ₹2,000 (`HIGH_VALUE_THRESHOLD_PAISE`), Genie requires two distinct authenticated user confirmation events (`kind: 'place'` -> `kind: 'second'`); external MCP clients must call `preview_order` with `acknowledge_confirmation_id` and `acknowledge_high_value: true` to obtain a distinct `high_value_confirmation_id`.
-- Order simulation advances due orders via `FOR UPDATE SKIP LOCKED` with monotonic `UNIQUE (order_id, status)` events, pushes immediately over an in-process event bus to `/api/orders/events` SSE clients (with 15s lightweight heartbeats and immediate close on session revocation), and catches up lazily if delayed.
+- Order simulation advances due orders via `FOR UPDATE SKIP LOCKED` with monotonic `UNIQUE (order_id, status)` events, pushes immediately over an in-process event bus to `/api/orders/events` SSE clients (with 15s heartbeat events and immediate close on session revocation), and catches up lazily if delayed.
 
 ## 8. Genie Agent & Web UX
 - **Discovery vs. Ordering:** Suggestion prompts (`"Suggest a vegetarian dinner under ₹400"`, `"Show me Jain options"`, `"Suggest idli from Chaat Hub 1"`) execute read-only MCP calls only, never mutate empty or pre-existing carts, and store sealed 10-minute suggestions for explicit follow-up selection (`"add option 1"` -> live `get_menu` + `add_to_cart` + `preview_order`).
 - **Multi-Turn & Streaming:** Supports quantity edits (`"make it two"`), swaps (`"yes, but swap the dosa for something less spicy"` with multi-item budget validation), removals (`"remove the dosa"`), meal-course ranking (preferring substantial mains over snacks/plain side rice for dinner/lunch), incremental NDJSON text streaming + live tool traces, and local error isolation + cart resync on `CART_CHANGED`.
 
 ## 9. Deployment & Operational Boundaries
+- If the browser receives no initial SSE snapshot in 3.5 seconds, loses the stream, or sees 22 seconds of silence, it polls orders every five seconds. An incoming snapshot restores push mode. History lengths prevent an older response from rolling back the timeline.
 - The production container sets `TWIGGY_BIND_ALL=1` to listen on all interfaces behind a trusted proxy. Local development defaults to loopback.
 - App binds loopback (`127.0.0.1`) behind an HTTPS reverse proxy (`PUBLIC_ORIGIN=https://...`, `TRUST_PROXY=1`). Local dev allows both `127.0.0.1:<port>` and `localhost:<port>`.
 - Managed PostgreSQL `DATABASE_URL` supports standard query parameters (`sslmode=require|verify-full`, `channel_binding`, `options`, `pgbouncer`) while rejecting insecure SSL modes (`disable`, `allow`, `prefer`, `no-verify`) and enforcing verified TLS (`DATABASE_CA_CERT` / `PGSSLROOTCERT` supported).
