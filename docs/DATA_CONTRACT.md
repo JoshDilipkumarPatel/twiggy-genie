@@ -17,4 +17,5 @@ The importer checks JSON and CSV agreement, IDs, counts, city coverage and refer
 - City-only evaluation profiles use the city center coordinates in `src/data/official.ts`. Registered accounts can edit the example coordinates.
 - Add ₹20 delivery once per cart. For 2 × ₹125 dishes the all-in total is ₹270.
 - Travel takes `ceil(distance_km × 60 / 24)` minutes using great-circle distance. The slowest dish determines preparation time.
+- The authorized budget must be ≥ the full total including delivery. Exactly ₹2,000 requires one approval. A higher total requires two.
 - A cart belongs to one restaurant. Discovery, editing, preview and placement all recheck eligibility against the profile and any tighter cart limits.
