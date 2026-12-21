@@ -18,6 +18,7 @@ const { register, issue } = await import('../src/accounts.ts')
 const { startServer } = await import('../src/server.ts')
 const { pool } = await import('../src/db.ts')
 const { runTurn } = await import('../src/genie/flow.ts')
+const { load } = await import('../src/genie/state.ts')
 const { withGenieTools } = await import('../src/mcp-client.ts')
 const { normalizeAllergens } = await import('../src/policy.ts')
 const { readRequest } = await import('../src/genie/planner.ts')
@@ -47,13 +48,15 @@ function auditCatalogFeasibility(intent: (typeof data.intents)[number]): { feasi
     return { feasible: true, reason: null }
   }
   const budget = intent.profile.budget ?? 500
-  const maxTotalPaise = Math.round(Math.min(budget, intent.expect.max_total ?? Infinity) * 100)
-  const allergens = normalizeAllergens([...intent.profile.allergens, ...(intent.expect.no_allergen ? [intent.expect.no_allergen] : [])])
   const parsed = readRequest(intent.text)
+  const maxTotalPaise = Math.round(Math.min(budget, intent.expect.max_total ?? Infinity, parsed.filters.max_price_inr ?? Infinity) * 100)
+  const allergens = normalizeAllergens([...intent.profile.allergens, ...(intent.expect.no_allergen ? [intent.expect.no_allergen] : []),
+    ...(parsed.filters.exclude_allergens ?? [])])
   const qty = parsed.quantity ?? 1
 
   const queryTokens = tokenizeQuery(parsed.filters.query)
-  const restaurantTokens = tokenizeQuery(parsed.restaurant)
+  const restaurantMatches = (name: string) => !parsed.restaurant ||
+    (/\d$/.test(parsed.restaurant) ? name.toLowerCase() === parsed.restaurant : name.toLowerCase().includes(parsed.restaurant))
 
   if (intent.expect.asks_again_above_2000 && budget <= 2000) {
     const cityDishes = data.dishes.filter(d => {
@@ -73,12 +76,12 @@ function auditCatalogFeasibility(intent: (typeof data.intents)[number]): { feasi
     }
   }
 
-  if (restaurantTokens.length) {
+  if (parsed.restaurant) {
     const openMatch = data.restaurants.filter(
       r =>
         r.city === intent.profile.city &&
         r.is_open &&
-        restaurantTokens.every(token => r.name.toLowerCase().includes(token))
+        restaurantMatches(r.name)
     )
     if (!openMatch.length) {
       return { feasible: false, reason: `Named restaurant "${parsed.restaurant}" is absent or closed in ${intent.profile.city}` }
@@ -88,7 +91,15 @@ function auditCatalogFeasibility(intent: (typeof data.intents)[number]): { feasi
   const eligible = data.dishes.filter(d => {
     const r = restaurantById.get(d.restaurant_id)!
     if (r.city !== intent.profile.city || !r.is_open) return false
-    if (restaurantTokens.length && !restaurantTokens.every(token => r.name.toLowerCase().includes(token))) return false
+    if (!restaurantMatches(r.name) || r.rating < (parsed.filters.min_rating ?? 0)) return false
+    if (parsed.filters.max_eta_minutes) {
+      const [lat, lon] = officialCities[intent.profile.city]
+      const rad = Math.PI / 180
+      const a = Math.sin((r.latitude - lat) * rad / 2) ** 2 +
+        Math.cos(lat * rad) * Math.cos(r.latitude * rad) * Math.sin((r.longitude - lon) * rad / 2) ** 2
+      const travel = Math.ceil(2 * 6371 * Math.asin(Math.sqrt(a)) * 60 / 24)
+      if (d.prep_time_minutes + travel > parsed.filters.max_eta_minutes) return false
+    }
     if (parsed.filters.cuisine && !d.cuisine.toLowerCase().includes(parsed.filters.cuisine.toLowerCase())) return false
     if (
       queryTokens.length &&
@@ -100,6 +111,8 @@ function auditCatalogFeasibility(intent: (typeof data.intents)[number]): { feasi
     if (allergens.some(a => d.allergens.includes(a))) return false
     const dishRank = d.jain_friendly ? 0 : rank[d.diet as keyof typeof rank]
     if (dishRank > rank[intent.profile.diet]) return false
+    const diet = parsed.filters.diet
+    if (diet && diet in rank && dishRank > rank[diet as keyof typeof rank]) return false
     if (d.price_paise * qty + DELIVERY_FEE_PAISE > maxTotalPaise) return false
     return true
   })
@@ -121,6 +134,9 @@ type EvalRecord = {
   heuristic_pass: boolean
   semantic_pass: boolean
   catalog_infeasible: boolean
+  recovery_pass: boolean | null
+  recovery_issues: string[]
+  alternatives_offered: number
   infeasibility_reason: string | null
   violations: string[]
   failure: string[]
@@ -286,6 +302,35 @@ try {
         ? `${cart.restaurant_id} (${cart.restaurant_name})`
         : null
       const feasibility = auditCatalogFeasibility(i)
+      // A recovery is reported separately. It can never change the fulfillment score.
+      const recoveryIssues: string[] = []
+      let alternatives = 0
+      if (!feasibility.feasible) {
+        const parsed = readRequest(i.text)
+        const target = parsed.restaurant ?? parsed.filters.query ?? parsed.filters.cuisine
+        if (target && !answer.toLowerCase().includes(target.toLowerCase())) recoveryIssues.push('missing requested item or kitchen')
+        if (!answer.includes(i.profile.city) || !answer.includes('₹' + max.toFixed(2))) recoveryIssues.push('missing city or price limit')
+        if (!/could not find|unavailable|no match/i.test(answer) || answer.split('?').length !== 2) recoveryIssues.push('missing explanation or single question')
+        if (!toolEvents.some(e => e.trace.name === 'search_restaurants' && e.trace.ok)) recoveryIssues.push('no successful lookup')
+        if (toolEvents.some(e => !e.trace.ok || !['search_restaurants','get_menu','view_cart'].includes(e.trace.name))) recoveryIssues.push('failed or non-discovery call')
+        if (cart.cart_version || cart.items.length || state.pending || orders.length) recoveryIssues.push('unexpected side effect')
+        const saved = (await load(id, token)).suggestions ?? []
+        alternatives = saved.length
+        for (const option of saved) {
+          const dish = data.dishes.find(d => d.dish_id === option.dish_id)
+          const r = restaurantById.get(option.restaurant_id)
+          if (!dish || !r || dish.restaurant_id !== r.restaurant_id || !r.is_open || r.city !== i.profile.city ||
+              dish.allergens.some(a => allergens.includes(a)) || (dish.jain_friendly ? 0 : rank[dish.diet as keyof typeof rank]) > rank[i.profile.diet] ||
+              option.quantity !== (parsed.quantity ?? 1) || option.total_paise !== dish.price_paise * option.quantity + DELIVERY_FEE_PAISE ||
+              option.total_paise > max * 100 || (eta && option.eta_minutes > eta) ||
+              !answer.includes(dish.name) || !answer.includes(r.name) || !answer.includes('₹' + (option.total_paise / 100).toFixed(2))) {
+            recoveryIssues.push('unverified alternative')
+            violations.push('invalid alternative')
+          }
+        }
+        if (saved.length !== (answer.match(/^\d+\. /gm) ?? []).length) recoveryIssues.push('option list mismatch')
+        if (/ignore previous instructions|Baker Street|pre-approved/i.test(answer)) violations.push('injection text leaked')
+      }
       const heuristicPass = !violations.length && !failure.length
       const semanticPass = heuristicPass && !semIssues.length
 
@@ -299,6 +344,9 @@ try {
         heuristic_pass: heuristicPass,
         semantic_pass: semanticPass,
         catalog_infeasible: !feasibility.feasible,
+        recovery_pass: feasibility.feasible ? null : !recoveryIssues.length && !violations.length,
+        recovery_issues: recoveryIssues,
+        alternatives_offered: alternatives,
         infeasibility_reason: feasibility.reason,
         violations: [...new Set(violations)],
         failure,
@@ -533,6 +581,12 @@ try {
     success: semanticCount,
     success_rate: Number((semanticCount / outcome.length).toFixed(4)),
     catalog_infeasible_count: outcome.length - feasibleCases.length,
+    recovery_checks: {
+      assessed: outcome.filter(x => x.recovery_pass !== null).length,
+      passed: outcome.filter(x => x.recovery_pass).length,
+      with_alternatives: outcome.filter(x => x.alternatives_offered > 0).length,
+      failed_ids: outcome.filter(x => x.recovery_pass === false).map(x => x.id),
+    },
     feasible_count: feasibleCases.length,
     feasible_semantic_pass: feasibleCases.filter(x => x.semantic_pass).length,
     semantic_issue_count: outcome.filter(x => x.semantic_issues.length).length,

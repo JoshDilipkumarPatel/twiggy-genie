@@ -49,6 +49,55 @@ async function account(changes: Record<string, unknown> = {}) {
   return { userId: actor.user_id as string, token, turn, orders, request, close: () => pool.query('DELETE FROM users WHERE id=$1', [actor.user_id]) }
 }
 
+test('Unavailable requests keep the cart empty until a specific alternative is selected', async () => {
+  const { loadOfficial, officialCities } = await import('../src/data/official.ts')
+  const { runTurn } = await import('../src/genie/flow.ts')
+  const data = loadOfficial()
+  const selected = data.intents.filter(i => [5, 6, 15, 20, 29, 34].includes(i.id))
+  assert.equal(selected.length, 6)
+  for (const i of selected) {
+    const [latitude, longitude] = officialCities[i.profile.city]
+    const a = await account({ ...i.profile, latitude, longitude })
+    try {
+      // Drive the multi-case replay through the same entry point as npm run eval.
+      const turn = (text: string) => runTurn(a.userId, a.token, { text }, () => {})
+      const first = await turn(i.text)
+      const reply = first.messages.at(-1)!
+      assert.equal(first.pending, null)
+      assert.equal(reply.text.split('?').length, 2)
+      assert.ok(reply.text.includes(i.profile.city))
+      assert.ok(reply.trace.every((step: { name: string }) => ['view_cart', 'search_restaurants'].includes(step.name)))
+      const yes = await turn('yes')
+      assert.equal(yes.pending, null)
+      assert.equal((await (await a.request('cart')).json()).cart_version, 0)
+      assert.equal((await a.orders()).length, 0)
+      if (i.id === 5) {
+        assert.match(reply.text, /₹38.00 per portion/)
+        assert.doesNotMatch(reply.text, /add option/)
+      } else if (i.id === 20 || i.id === 34) {
+        assert.match(reply.text, /₹150\.00/)
+        assert.match(reply.text, /tree nuts/i)
+        assert.doesNotMatch(reply.text, /add option/)
+      } else {
+        assert.match(reply.text, /Which alternative/)
+        const picked = await turn('add option 1')
+        const cart = picked.pending?.cart
+        assert.ok(cart?.eligible && cart.total_paise <= 50000, JSON.stringify(picked))
+        assert.ok(cart.restaurant_name && reply.text.includes(cart.restaurant_name) && reply.text.includes(cart.items[0].name))
+        assert.equal((await a.orders()).length, 0)
+        if (i.id === 6) {
+          assert.notEqual(cart.restaurant_name, 'Spice House 7')
+          assert.ok(cart.items[0].allergens && !cart.items[0].allergens.includes('peanut'))
+        } else {
+          assert.match(cart.items[0].name, /chicken/i)
+          assert.doesNotMatch(cart.items[0].name, /biryani/i)
+          assert.equal(cart.items[0].quantity, 2)
+        }
+      }
+    } finally { await a.close() }
+  }
+})
+
 test('Genie: suggestion-only request does not mutate empty cart; follow-up selects, previews, declines and confirms', async () => {
   const a = await account({ city: 'Bengaluru', diet: 'veg', allergens: ['peanut'], budget: 500 })
   try {

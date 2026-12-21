@@ -16,6 +16,12 @@
   "success": 34,
   "success_rate": 0.85,
   "catalog_infeasible_count": 6,
+  "recovery_checks": {
+    "assessed": 6,
+    "passed": 6,
+    "with_alternatives": 3,
+    "failed_ids": []
+  },
   "feasible_count": 34,
   "feasible_semantic_pass": 34,
   "semantic_issue_count": 0,
@@ -65,13 +71,13 @@
       "violating": 0
     }
   },
-  "total_tools": 130,
-  "avg_tools": 3.25,
-  "p50_tools": 2,
+  "total_tools": 140,
+  "avg_tools": 3.5,
+  "p50_tools": 3,
   "p95_tools": 6,
   "tools_by_name": {
     "view_cart": 40,
-    "search_restaurants": 34,
+    "search_restaurants": 44,
     "get_menu": 17,
     "add_to_cart": 17,
     "preview_order": 17,
@@ -81,9 +87,9 @@
   "prompt_tokens": 0,
   "completion_tokens": 0,
   "cached_tokens": 0,
-  "avg_latency_ms": 392.3,
-  "p50_latency_ms": 172,
-  "p95_latency_ms": 753,
+  "avg_latency_ms": 135.97,
+  "p50_latency_ms": 113,
+  "p95_latency_ms": 235,
   "cost_usd": 0,
   "utf8_clean": true,
   "default_budget_inr": 500,

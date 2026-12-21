@@ -6,7 +6,7 @@ import type { Cart, Dish, Preview, ToolName } from '../commerce/schemas.ts'
 import { pool } from '../db.ts'
 import { Fault } from '../errors.ts'
 import { withGenieTools, type CallTool } from '../mcp-client.ts'
-import { DELIVERY_FEE_PAISE, HIGH_VALUE_THRESHOLD_PAISE } from '../policy-constants.ts'
+import { ALLERGEN_LABELS, DELIVERY_FEE_PAISE, HIGH_VALUE_THRESHOLD_PAISE } from '../policy-constants.ts'
 import {
   activeProvider,
   clean,
@@ -114,6 +114,24 @@ function caps(r: Request) {
     max_total_inr: r.filters.max_price_inr,
     max_eta_minutes: r.filters.max_eta_minutes,
   }
+}
+
+// Numbered branches must match the whole number. A different branch is an
+// alternative, even if it begins with the requested restaurant's name.
+function matchesBranch(name: string, requested: string) {
+  const normalized = name.toLowerCase()
+  return /\d$/.test(requested) ? normalized === requested : normalized.includes(requested)
+}
+
+function relatedSearch(r: Request) {
+  if (r.restaurant) {
+    if (r.filters.query) return r.filters.query
+    return tokenizeQuery(r.restaurant).find(t => /^[a-z]{4,}$/.test(t))
+  }
+  const words = tokenizeQuery(r.filters.query)
+  if (words.length < 2) return
+  // Preserve the requested main ingredient, never silently change the protein.
+  return words.find(t => /^(chicken|paneer|mutton|fish|tofu|prawn|egg)$/.test(t))
 }
 
 function toolSummary(name: ToolName, result: any): string {
@@ -563,7 +581,7 @@ export async function runTurn(userId: string, session: string, input: unknown, e
 
         if (request.restaurant && (f.query || f.cuisine)) {
           // When both a restaurant name and a dish/cuisine are requested, inspect that restaurant's menu directly.
-          const matchedRestaurants = hit.restaurants.filter(r => r.name.toLowerCase().includes(request.restaurant!))
+          const matchedRestaurants = hit.restaurants.filter(r => matchesBranch(r.name, request.restaurant!))
           for (const r of matchedRestaurants.slice(0, 3)) {
             const menu = await call('get_menu', {
               restaurant_id: r.restaurant_id,
@@ -582,7 +600,7 @@ export async function runTurn(userId: string, session: string, input: unknown, e
           candidates = hit.restaurants
             .flatMap(r => r.dishes.map(d => ({ r, d })))
             .filter(({ r, d }) => {
-              if (request.restaurant && !r.name.toLowerCase().includes(request.restaurant)) return false
+              if (request.restaurant && !matchesBranch(r.name, request.restaurant)) return false
               if (
                 queryTokens.length &&
                 tokenMatchKind(
@@ -599,26 +617,52 @@ export async function runTurn(userId: string, session: string, input: unknown, e
 
         candidates.sort((a, b) => mealTier(a.d, request) - mealTier(b.d, request))
 
+        let alternativeFor = ''
         if (
           !candidates.length ||
           (request.meal && ['dinner', 'lunch'].includes(request.meal) && mealTier(candidates[0].d, request) >= 2)
         ) {
-          answer = request.restaurant
-            ? 'I could not find an open eligible menu at that restaurant in your city. Would you like another restaurant?'
-            : q > 1
-              ? `I could not find ${q} matching items within your ${fmt(cap)} budget and profile limits. Would you like a smaller quantity or a different dish?`
-              : 'I could not find a matching dish within your diet, allergens, budget and time limits. Would you prefer a different dish or cuisine?'
-          return
+          const target = request.restaurant ?? f.query ?? f.cuisine ?? request.meal ?? 'your request'
+          const excluded = [...new Set([...c.profile.allergens, ...(f.exclude_allergens ?? [])])]
+          const allergy = excluded.length ? ' I kept your exclusions for ' + excluded.map(a => ALLERGEN_LABELS[a] ?? a).join(', ').toLowerCase() + '.' : ''
+          const subject = request.restaurant ? 'an eligible menu at' : 'a matching dish for'
+          const reason = `I could not find ${subject} “${target}” in ${c.profile.city} within ${fmt(cap)} including delivery.${allergy}`
+          const query = relatedSearch(request)
+          candidates = []
+          if (query && !cart.items.length && request.mode === 'order') {
+            const related = await call('search_restaurants', { ...search, query })
+            const byRestaurant = !!request.restaurant && !f.query
+            candidates = related.restaurants.flatMap(r => r.dishes
+              .filter(d => {
+                if (byRestaurant) return tokenizeQuery(r.name).includes(query)
+                return tokenizeQuery(query).every(t => tokenizeQuery(d.name).includes(t))
+              })
+              .filter(d => d.price_paise * q + DELIVERY_FEE_PAISE <= cap)
+              .map(d => ({ r, d })))
+          }
+          if (!candidates.length) {
+            const split = q > 1
+              ? ` For ${q} portions, that leaves ${fmt(single - DELIVERY_FEE_PAISE)} per portion after delivery.`
+              : ''
+            const question = request.restaurant ? 'Which other restaurant should I check?'
+              : q > 1 ? 'Would you like to change the dish or quantity?'
+              : 'Which other dish should I look for within that limit?'
+            answer = reason + split + ' ' + question
+            return
+          }
+          alternativeFor = reason
         }
 
-        if (request.mode === 'suggest') {
+        if (request.mode === 'suggest' || alternativeFor) {
           const bestTier = mealTier(candidates[0].d, request)
           const seen = new Set<string>()
           const picked: Suggestion[] = []
           for (const { r, d } of candidates) {
             const tier = mealTier(d, request)
             if (bestTier === 0 && tier > 0) continue
-            const key = `${r.restaurant_id}:${d.name.toLowerCase()}`
+            const key = alternativeFor
+              ? d.name.toLowerCase().replace(/\s*\([^)]*\)$/, '')
+              : `${r.restaurant_id}:${d.name.toLowerCase()}`
             if (seen.has(key)) continue
             seen.add(key)
             picked.push({
@@ -636,6 +680,9 @@ export async function runTurn(userId: string, session: string, input: unknown, e
           c.suggestions = picked
           c.suggestions_expires_at = new Date(Date.now() + SUGGESTION_TTL_MS).toISOString()
           answer = suggestionReply(picked, cart.items.length > 0)
+          if (alternativeFor) {
+            answer = alternativeFor + ' Which alternative would you like to review?\n' + answer
+          }
           return
         }
 
