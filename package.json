@@ -16,6 +16,7 @@
     "demo:public": "node scripts/demo-public.ts",
     "build": "vite build",
     "eval": "node scripts/eval.ts",
+    "eval:local": "node scripts/eval.ts --local-ranker",
     "test:official": "node scripts/test-official.ts"
   },
   "dependencies": {

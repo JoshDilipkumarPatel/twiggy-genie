@@ -81,6 +81,15 @@ stateDiagram-v2
 - Order simulation advances due orders via `FOR UPDATE SKIP LOCKED` with monotonic `UNIQUE (order_id, status)` events, pushes immediately over an in-process event bus to `/api/orders/events` SSE clients (with 15s heartbeat events and immediate close on session revocation), and catches up lazily if delayed.
 
 ## 8. Genie Agent & Web UX
+
+### Unavailable orders and alternatives
+
+In the default planner, a failed match with an empty cart starts a ten-minute recovery window. The server seals the parsed request and cart version alongside any suggestions, using the existing session key. A profile or cart change invalidates the choices. A decline or “start over” clears them. A refinement refreshes the window and carries forward quantity, the stricter diet, budget, delivery limit and combined exclusions.
+
+The search first tries the requested dish or exact numbered branch. For a related search it retains the main ingredient or a restaurant name token. Commerce filters the candidates. Genie checks the full quantity plus a single delivery fee, then ranks by word overlap, cuisine, rating, price and ETA. A user can prioritize price, time or rating. An explicit choice triggers a fresh menu check, a versioned cart edit and a new preview. Saying “yes” to a list cannot place an order.
+
+The optional `local-ranker` uses the same path with a CPU model choosing one position among up to five eligible dishes in the best meal tier. Explicit sorting takes priority. A grammar limits the response to a valid digit. The inference queue clears history between calls, and the model receives no checkout tools or confirmation tokens. Hosted tool loops follow the separate provider path.
+
 - **Discovery vs. Ordering:** Suggestion prompts (`"Suggest a vegetarian dinner under ₹400"`, `"Show me Jain options"`, `"Suggest idli from Chaat Hub 1"`) execute read-only MCP calls only, never mutate empty or pre-existing carts, and store sealed 10-minute suggestions for explicit follow-up selection (`"add option 1"` -> live `get_menu` + `add_to_cart` + `preview_order`).
 - **Multi-Turn & Streaming:** Supports quantity edits (`"make it two"`), swaps (`"yes, but swap the dosa for something less spicy"` with multi-item budget validation), removals (`"remove the dosa"`), meal-course ranking (preferring substantial mains over snacks/plain side rice for dinner/lunch), incremental NDJSON text streaming + live tool traces, and local error isolation + cart resync on `CART_CHANGED`.
 

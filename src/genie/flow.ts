@@ -5,6 +5,8 @@ import { tokenizeQuery, tokenMatchKind } from '../commerce/catalog.ts'
 import type { Cart, Dish, Preview, ToolName } from '../commerce/schemas.ts'
 import { pool } from '../db.ts'
 import { Fault } from '../errors.ts'
+import { localRank } from './local-ranker.ts'
+import { continueRequest, rankAlternatives, type Candidate, type Preference } from './recovery.ts'
 import { withGenieTools, type CallTool } from '../mcp-client.ts'
 import { ALLERGEN_LABELS, DELIVERY_FEE_PAISE, HIGH_VALUE_THRESHOLD_PAISE } from '../policy-constants.ts'
 import {
@@ -103,6 +105,7 @@ function clearPending(c: Conversation) {
 }
 
 function clearSuggestions(c: Conversation) {
+  c.recovery = undefined
   c.suggestions = undefined
   c.suggestions_expires_at = undefined
 }
@@ -237,13 +240,15 @@ export async function runTurn(userId: string, session: string, input: unknown, e
         // 1. Deterministic server-side approval / decline boundary (never delegated to LLM).
         if (approve || reject) {
           const p = c.state.pending
-          if (!p && c.suggestions?.length) {
+          if (!p && (c.suggestions?.length || c.recovery)) {
             if (reject) {
               clearSuggestions(c)
               answer = 'No problem — nothing was added to your cart. Let me know if you want different options.'
               return
             }
-            answer = 'No matching review is active. Choose an option number (for example, "add option 1") to add it to your cart and review it first.'
+            answer = c.suggestions?.length
+              ? 'No matching review is active. Choose an option number (for example, "add option 1") to add it to your cart and review it first.'
+              : 'No review is active. Which other dish or quantity would you like me to check?'
             return
           }
           if (!p || !turn.pending_id || turn.pending_id !== p.id) {
@@ -375,6 +380,16 @@ export async function runTurn(userId: string, session: string, input: unknown, e
         }
 
         const cart: Cart = await call('view_cart', {})
+        const recovery = c.recovery
+        if (recovery && recovery.version !== cart.cart_version) {
+          clearSuggestions(c)
+          throw new Fault('CART_CHANGED')
+        }
+        if (recovery && /^(?:start over|forget that|stop|cancel|none of these)$/.test(command)) {
+          clearSuggestions(c)
+          answer = 'I stopped that search. Your cart is unchanged.'
+          return
+        }
 
         if (/^(?:clear|empty)\s+(?:my\s+|the\s+)?cart$/.test(command)) {
           clearSuggestions(c)
@@ -408,7 +423,7 @@ export async function runTurn(userId: string, session: string, input: unknown, e
         }
 
         const qty = /^(?:yes\s*,?\s*but\s+)?(?:make it|change (?:it |quantity )?to|set(?: it)? to)\s+(one|two|three|four|five|six|seven|eight|nine|ten|\d+)$/.exec(command)
-        if (qty) {
+        if (qty && !recovery) {
           clearSuggestions(c)
           if (cart.items.length !== 1) {
             answer = 'Which dish would you like to change the quantity of?'
@@ -545,8 +560,22 @@ export async function runTurn(userId: string, session: string, input: unknown, e
           }
         }
 
+        if (/^(?:(?:add|order|pick|choose) )?(?:option|choice|number) \w+$/.test(command)) {
+          answer = c.suggestions?.length
+            ? 'Which of the listed options would you like?'
+            : 'Those choices are no longer active. Which dish should I check?'
+          return
+        }
+        const preference = recovery
+          ? /^(?:show |something |anything )?(cheaper|faster|best rated)(?: options?)?$/.exec(command)?.[1] as Preference | undefined
+          : undefined
+        const followUp = recovery ? command.replace(/^(?:how about|what about|try|instead try) /, '').replace(/ instead$/, '') : text
+        const parsed = recovery && (qty || preference)
+          ? { ...recovery.request, quantity: qty ? count(qty[1]) : recovery.request.quantity, mode: 'suggest' as const }
+          : await plan(followUp, emit)
+        const request = recovery ? continueRequest(recovery.request, parsed) : parsed
+        if (recovery && !/^(?:add|order|get me|give me)\b/.test(command)) request.mode = 'suggest'
         clearSuggestions(c)
-        const request = await plan(text, emit)
         const f = request.filters
         if (
           !f.query &&
@@ -576,7 +605,6 @@ export async function runTurn(userId: string, session: string, input: unknown, e
         const search = { ...f, max_price_inr: single / 100, limit: 25 }
         const hit = await call('search_restaurants', request.restaurant ? { ...search, query: request.restaurant } : search)
 
-        type Candidate = { r: { restaurant_id: string; name: string }; d: Dish }
         let candidates: Candidate[] = []
 
         if (request.restaurant && (f.query || f.cuisine)) {
@@ -627,9 +655,12 @@ export async function runTurn(userId: string, session: string, input: unknown, e
           const allergy = excluded.length ? ' I kept your exclusions for ' + excluded.map(a => ALLERGEN_LABELS[a] ?? a).join(', ').toLowerCase() + '.' : ''
           const subject = request.restaurant ? 'an eligible menu at' : 'a matching dish for'
           const reason = `I could not find ${subject} “${target}” in ${c.profile.city} within ${fmt(cap)} including delivery.${allergy}`
+          if (!cart.items.length && (request.mode === 'order' || recovery)) {
+            c.recovery = { request, version: cart.cart_version, expiresAt: new Date(Date.now() + SUGGESTION_TTL_MS).toISOString() }
+          }
           const query = relatedSearch(request)
           candidates = []
-          if (query && !cart.items.length && request.mode === 'order') {
+          if (query && c.recovery) {
             const related = await call('search_restaurants', { ...search, query })
             const byRestaurant = !!request.restaurant && !f.query
             candidates = related.restaurants.flatMap(r => r.dishes
@@ -639,13 +670,14 @@ export async function runTurn(userId: string, session: string, input: unknown, e
               })
               .filter(d => d.price_paise * q + DELIVERY_FEE_PAISE <= cap)
               .map(d => ({ r, d })))
+            candidates = rankAlternatives(candidates, request, cap, preference)
           }
           if (!candidates.length) {
             const split = q > 1
               ? ` For ${q} portions, that leaves ${fmt(single - DELIVERY_FEE_PAISE)} per portion after delivery.`
               : ''
             const question = request.restaurant ? 'Which other restaurant should I check?'
-              : q > 1 ? 'Would you like to change the dish or quantity?'
+              : q > 1 ? 'Which dish or quantity should I check instead?'
               : 'Which other dish should I look for within that limit?'
             answer = reason + split + ' ' + question
             return
@@ -653,7 +685,17 @@ export async function runTurn(userId: string, session: string, input: unknown, e
           alternativeFor = reason
         }
 
+        if (process.env.GENIE_PROVIDER === 'local-ranker' && !preference) {
+          const tier = mealTier(candidates[0].d, request)
+          const shortlist = candidates.filter(x => mealTier(x.d, request) === tier).slice(0, 5)
+          await localRank(text, shortlist, emit)
+          candidates = [...shortlist, ...candidates.filter(x => !shortlist.includes(x))]
+        }
         if (request.mode === 'suggest' || alternativeFor) {
+          if (recovery && !alternativeFor) {
+            c.recovery = { request, version: cart.cart_version, expiresAt: new Date(Date.now() + SUGGESTION_TTL_MS).toISOString() }
+            if (preference) candidates = rankAlternatives(candidates, request, cap, preference)
+          }
           const bestTier = mealTier(candidates[0].d, request)
           const seen = new Set<string>()
           const picked: Suggestion[] = []
@@ -683,6 +725,7 @@ export async function runTurn(userId: string, session: string, input: unknown, e
           if (alternativeFor) {
             answer = alternativeFor + ' Which alternative would you like to review?\n' + answer
           }
+          if (c.recovery) answer += ' You can also say “cheaper”, “faster”, “best rated” or “no thanks”.'
           return
         }
 

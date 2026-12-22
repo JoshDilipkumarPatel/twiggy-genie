@@ -40,5 +40,11 @@
 - Added Romanized Hindi request handling, time-based meal prompts and browser speech controls. Dictation populates a draft and requires explicit sending.
 - Verified the 40-intent suite and five supplemental checks. Used MCP Inspector against a temporary HTTPS endpoint and kept the official ZIP outside the public snapshot.
 
+### Request handling and recovery
+
+- Kept the strict score and added a separate catalog scan for correct handling. Regression cases check false refusals, invented alternatives and unintended orders.
+- Preserved stricter limits through substitute selection and quantity edits. Tested all six unfulfillable requests across follow-up turns, including decline, stale choices and explicit approval.
+- Expanded the supplemental checks from five to nine and browser replay from 25 to 40 initial requests. Added an optional local Qwen comparison with a constrained shortlist. See the [measured results](README.md#m6-evaluation-official-dataset).
+
 ## AI Assistance Disclosure
 AI coding assistants were used during architecture drafting, implementation, code review, and automated test generation. All architectural decisions, safety invariants, catalog audits, and final verification outputs were reviewed and verified by running local typecheck, build, unit/official integration tests, proxy checks, 40-intent evaluation, and Playwright browser tests directly against PostgreSQL.

@@ -2,6 +2,7 @@ import { createCipheriv, createDecipheriv, hkdfSync, randomBytes } from 'node:cr
 import { pool } from '../db.ts'
 import { Fault } from '../errors.ts'
 import type { Cart, Order, ToolName } from '../commerce/schemas.ts'
+import type { Request } from './planner.ts'
 
 export const SUGGESTION_TTL_MS = 10 * 60 * 1000
 
@@ -66,6 +67,7 @@ export type ProfileSummary = {
 }
 
 export type Conversation = {
+  recovery?: { request: Request; expiresAt: string; version: number }
   state: ChatState
   confirmation?: string
   suggestions?: Suggestion[]
@@ -88,13 +90,14 @@ function seal(userId: string, session: string, chat: Conversation) {
         expires_at: chat.suggestions_expires_at ?? new Date(Date.now() + SUGGESTION_TTL_MS).toISOString(),
       }
     : undefined
-  if (!chat.state.pending && !suggestions) return null
+  if (!chat.state.pending && !suggestions && !chat.recovery) return null
   const iv = randomBytes(12)
   const cipher = createCipheriv('aes-256-gcm', key(userId, session), iv)
   const body = JSON.stringify({
     pending: chat.state.pending,
     confirmation: chat.confirmation,
     suggestions,
+    recovery: chat.recovery,
     policy: chat.policy,
   })
   return Buffer.concat([iv, cipher.update(body, 'utf8'), cipher.final(), cipher.getAuthTag()])
@@ -110,6 +113,7 @@ function unseal(userId: string, session: string, bytes: Buffer | null) {
       pending: Pending | null
       confirmation?: string
       suggestions?: SealedSuggestions | Suggestion[]
+      recovery?: Conversation['recovery']
       policy: number
     }
   } catch {
@@ -142,8 +146,11 @@ export async function load(userId: string, session: string): Promise<Conversatio
   const policyChanged = saved?.policy !== row.policy_version
   const stale = !!pending && (policyChanged ||
     (pending.cart !== null && pending.cart.cart_version !== row.cart_version))
-  const { suggestions, expiresAt } = activeSuggestions(saved?.suggestions, policyChanged)
+  const recovery = saved?.recovery
+  const expired = !!recovery && (Date.parse(recovery.expiresAt) <= Date.now() || recovery.version !== (row.cart_version ?? 0))
+  const { suggestions, expiresAt } = activeSuggestions(saved?.suggestions, policyChanged || expired)
   return {
+    recovery: policyChanged || expired ? undefined : recovery,
     state: {
       messages: row.messages ?? [],
       pending,

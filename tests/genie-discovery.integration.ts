@@ -74,10 +74,36 @@ test('Unavailable requests keep the cart empty until a specific alternative is s
       if (i.id === 5) {
         assert.match(reply.text, /₹38.00 per portion/)
         assert.doesNotMatch(reply.text, /add option/)
+        const fewer = await turn('make it one')
+        assert.equal(fewer.pending, null)
+        assert.match(fewer.messages.at(-1)!.text, /paneer/i)
+        const change = await turn('try masala dosa instead')
+        assert.match(change.messages.at(-1)!.text, /add option 1/)
+        const review = await turn('add option 1')
+        assert.equal(review.pending?.cart?.items[0].quantity, 1)
+        assert.ok(review.pending?.cart && review.pending.cart.total_paise <= 40000)
+        assert.equal((await a.orders()).length, 0)
       } else if (i.id === 20 || i.id === 34) {
         assert.match(reply.text, /₹150\.00/)
         assert.match(reply.text, /tree nuts/i)
         assert.doesNotMatch(reply.text, /add option/)
+        const doubled = await turn('make it two')
+        assert.match(doubled.messages.at(-1)!.text, /desserts.*₹150\.00.*2 portions/i)
+        assert.equal(doubled.pending, null)
+        await turn('make it one')
+        const revised = await turn('try bhel puri instead')
+        assert.equal(revised.pending, null)
+        if (i.profile.city === 'Mumbai') {
+          const selected = await turn('add option 1')
+          assert.equal(selected.pending?.cart?.max_total, 150)
+          assert.ok(selected.pending?.cart && selected.pending.cart.total_paise <= 15000)
+          assert.equal((await a.orders()).length, 0)
+        } else {
+          assert.match(revised.messages.at(-1)!.text, /₹150\.00/)
+          await turn('no thanks')
+          assert.equal((await turn('add option 1')).pending, null)
+          assert.equal((await (await a.request('cart')).json()).cart_version, 0)
+        }
       } else {
         assert.match(reply.text, /Which alternative/)
         const picked = await turn('add option 1')
@@ -93,9 +119,45 @@ test('Unavailable requests keep the cart empty until a specific alternative is s
           assert.doesNotMatch(cart.items[0].name, /biryani/i)
           assert.equal(cart.items[0].quantity, 2)
         }
+        const placed = await runTurn(a.userId, a.token, {text: 'yes', pending_id: picked.pending!.id}, () => {})
+        assert.equal(placed.order?.total_paise, cart.total_paise)
+        assert.equal((await a.orders()).length, 1)
       }
     } finally { await a.close() }
   }
+})
+
+test('Recovery preserves stricter chat limits, handles ambiguity, and expires on a profile change', async () => {
+  const { runTurn } = await import('../src/genie/flow.ts')
+  const { load } = await import('../src/genie/state.ts')
+  const a = await account({city:'Delhi', latitude:28.6139, longitude:77.209, diet:'nonveg', allergens:[], budget:1200})
+  try {
+    const turn = (text: string) => runTurn(a.userId, a.token, {text}, () => {})
+    await turn('chicken biryani for two under ₹500 in 45 minutes, no peanuts')
+    await turn('cheaper')
+    const { suggestions } = await load(a.userId, a.token)
+    assert.ok(suggestions?.length)
+    for (const s of suggestions) {
+      assert.ok(s.total_paise <= 50000 && s.eta_minutes <= 45 && s.quantity === 2)
+      assert.deepEqual(s.caps.exclude_allergens, ['peanut'])
+      assert.ok(s.total_paise >= suggestions[0].total_paise)
+    }
+    assert.equal((await turn('option 9')).pending, null)
+    const updated = await turn('try chicken kathi roll instead')
+    assert.equal(updated.pending, null)
+    const choice = (await load(a.userId, a.token)).suggestions?.[0]
+    assert.equal(choice?.quantity, 2)
+    assert.equal(choice?.caps.max_total_inr, 500)
+    assert.equal(choice?.caps.max_eta_minutes, 45)
+    assert.deepEqual(choice?.caps.exclude_allergens, ['peanut'])
+    const profile = await (await a.request('profile')).json()
+    const patch = await a.request('profile', { city:profile.city, diet:'veg', budget:500, allergens:[],
+      address:profile.address, latitude:profile.latitude, longitude:profile.longitude }, 'PATCH')
+    assert.equal(patch.status, 200)
+    assert.equal((await load(a.userId, a.token)).recovery, undefined)
+    assert.equal((await turn('add option 1')).pending, null)
+    assert.equal((await (await a.request('cart')).json()).cart_version, 0)
+  } finally { await a.close() }
 })
 
 test('Genie: suggestion-only request does not mutate empty cart; follow-up selects, previews, declines and confirms', async () => {

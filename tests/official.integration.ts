@@ -4,6 +4,7 @@ import { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js'
 import { CallToolResultSchema } from '@modelcontextprotocol/sdk/types.js'
 import { loadOfficial } from '../src/data/official.ts'
+import { assessHandling } from '../scripts/handling.ts'
 import { outputs, type ToolName } from '../src/commerce/schemas.ts'
 import { z } from 'zod'
 assert.equal(process.env.NODE_ENV,'test')
@@ -16,6 +17,33 @@ const server=await startServer()
 const base='http://127.0.0.1:4333'
 const data=loadOfficial()
 after(async()=>{ await server[Symbol.asyncDispose](); await pool.end() })
+
+test('Handling audit rejects false refusals, side effects, wrong quantity and invented substitutes', () => {
+  const unavailable = data.intents.find(i => i.text === 'chicken biryani for two' && i.profile.city === 'Delhi')!
+  const available = data.intents.find(i => i.text === unavailable.text && i.profile.city === 'Mumbai')!
+  const evidence: Parameters<typeof assessHandling>[2] = {
+    state: {
+      order: null, pending: null, memory: false,
+      messages: [{ role:'assistant', id:'test', text:'I could not find chicken biryani for 2 in Mumbai within ₹500.00. Which dish instead?',
+        trace:[{id:'test', name:'search_restaurants', ok:true, ms:1, summary:'lookup'}] }],
+    },
+    cart: { cart_version:0, restaurant_id:null, restaurant_name:null, items:[], subtotal_paise:0, fees_paise:0,
+      total_paise:0, total_inr:0, eta_minutes:null, eligible:false, issues:['EMPTY_CART'], max_total:500, max_eta_minutes:null },
+    suggestions: [], violations: [], orderCount:0,
+  }
+  const refusal = assessHandling(data, available, evidence)
+  assert.equal(refusal.decision, 'review')
+  assert.ok(refusal.matches > 0)
+  assert.equal(refusal.passed, false)
+  evidence.state.messages[0].text = evidence.state.messages[0].text.replace('Mumbai', 'Delhi')
+  const missed = assessHandling(data, unavailable, evidence)
+  assert.ok(missed.errors.includes('missing available chicken alternative'))
+  evidence.suggestions.push({ dish_id:'invented', restaurant_id:'invented', name:'chicken', restaurant_name:'Unknown',
+    total_paise:5000, quantity:1, eta_minutes:1, caps:{} })
+  assert.ok(assessHandling(data, unavailable, evidence).errors.includes('invalid alternative'))
+  evidence.orderCount = 1
+  assert.ok(assessHandling(data, unavailable, evidence).errors.includes('side effect'))
+})
 
 test('official manifest and database match all rows, and readiness requires the official origin',async()=>{
  assert.equal(data.restaurants.length,120);assert.equal(data.dishes.length,3000);assert.equal(data.intents.length,40)

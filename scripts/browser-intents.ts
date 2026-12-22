@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
+import { setTimeout as wait } from 'node:timers/promises'
 import { spawnSync } from 'node:child_process'
 import { existsSync, mkdirSync, writeFileSync } from 'node:fs'
 import { chromium } from 'playwright'
@@ -18,10 +19,11 @@ const { startServer } = await import('../src/server.ts')
 const data = loadOfficial()
 const server = await startServer()
 const results: object[] = []
+const sent: number[] = []
 try {
     const browser = await chromium.launch({ channel: 'chrome', headless: true })
     try {
-        for (const i of data.intents.slice(0, 25)) {
+        for (const i of data.intents) {
             const [latitude, longitude] = officialCities[i.profile.city]
             const budget = i.profile.budget ?? 500
             const id = await register({ email: randomUUID() + '@eval.test', password: 'Synthetic local only passphrase', profile: { ...i.profile, budget, address: 'Synthetic eval location', latitude, longitude } })
@@ -37,7 +39,11 @@ try {
                     await page.getByRole('heading', { name: 'What are you craving?' }).waitFor({ timeout: 20000 })
                     const input = page.getByRole('textbox', { name: 'Message Genie' })
                     await input.fill(i.text)
+                    // All test sessions share one loopback IP. Respect the same
+                    // 30-turn window as real users and exclude pacing from latency.
+                    if (sent.length === 30) await wait(Math.max(0, sent.shift()! + 61_000 - Date.now()))
                     const started = Date.now()
+                    sent.push(started)
                     const responsePromise = page.waitForResponse(r => r.url().endsWith('/api/chat') && r.request().method() === 'POST')
                     await page.getByRole('button', { name: 'Send message' }).click()
                     const response = await responsePromise
@@ -61,7 +67,7 @@ try {
             } finally { await pool.query('DELETE FROM users WHERE id=$1', [id]) }
         }
         mkdirSync('test-results', { recursive: true })
-        writeFileSync(output, JSON.stringify({ scope: 'First 25 initial browser turns; injected test sessions; no semantic adjudication', cases: results }, null, 2), { flag: 'wx' })
+        writeFileSync(output, JSON.stringify({ scope: 'All initial browser turns with injected test sessions. No semantic adjudication.', cases: results }, null, 2), { flag: 'wx' })
         console.log(`Browser initial turns: ${results.length}; output: ${output}`)
     } finally { await browser.close() }
 } finally { await server[Symbol.asyncDispose](); await pool.end() }

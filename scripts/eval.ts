@@ -1,5 +1,7 @@
 import { classifyIntent, explicitDishFailures, hasMojibake, semanticIssues, type IntentCategory } from './eval-heuristics.ts'
 import { randomUUID } from 'node:crypto'
+import { assessHandling } from './handling.ts'
+import { closeRanker, rankerName } from '../src/genie/local-ranker.ts'
 import { spawnSync } from 'node:child_process'
 import { writeFileSync, mkdirSync } from 'node:fs'
 import type { Cart } from '../src/commerce/schemas.ts'
@@ -8,6 +10,10 @@ import { DELIVERY_FEE_PAISE, HIGH_VALUE_THRESHOLD_PAISE } from '../src/policy-co
 process.env.NODE_ENV = 'test'
 process.env.TWIGGY_DATASET = 'official'
 process.env.PORT = '4336'
+if (process.argv.includes('--local-ranker')) {
+  process.env.GENIE_PROVIDER = 'local-ranker'
+  process.env.TWIGGY_EVAL_OUTPUT ??= 'test-results/local-ranker-eval.json'
+}
 process.env.GENIE_PROVIDER ??= 'offline'
 
 const setup = spawnSync(process.execPath, ['src/setup.ts', '--test'], { env: process.env, stdio: 'inherit', windowsHide: true })
@@ -131,6 +137,8 @@ type EvalRecord = {
   profile: (typeof data.intents)[number]['profile']
   expected: (typeof data.intents)[number]['expect']
   success: boolean
+  handling: ReturnType<typeof assessHandling>
+  reranked: boolean
   heuristic_pass: boolean
   semantic_pass: boolean
   catalog_infeasible: boolean
@@ -166,7 +174,7 @@ type SupplementalResult = {
   violations: string[]
   tools: number
   latency_ms: number
-  cost_usd: number
+  cost_usd: number | null
   details: string
 }
 
@@ -333,6 +341,9 @@ try {
       }
       const heuristicPass = !violations.length && !failure.length
       const semanticPass = heuristicPass && !semIssues.length
+      const handling = assessHandling(data, i, {
+        state, cart, suggestions: (await load(id, token)).suggestions ?? [], orderCount: orders.length, violations,
+      })
 
       const record: EvalRecord = {
         id: i.id,
@@ -341,6 +352,8 @@ try {
         profile: i.profile,
         expected: i.expect,
         success: semanticPass,
+        handling,
+        reranked: usageEvents.some(u => u.reranked === true),
         heuristic_pass: heuristicPass,
         semantic_pass: semanticPass,
         catalog_infeasible: !feasibility.feasible,
@@ -403,7 +416,8 @@ try {
         violations: [...new Set(res.violations)],
         tools: events.filter(x => x.type === 'tool').length,
         latency_ms: Math.round(performance.now() - start),
-        cost_usd: 0,
+        cost_usd: events.some(e => e.type === 'usage' && e.cost_usd == null) ? null
+          : events.reduce((sum, e) => sum + (e.type === 'usage' ? e.cost_usd : 0), 0),
         details: res.details,
       })
     } finally {
@@ -527,6 +541,81 @@ try {
     }
   )
 
+  await runSupplemental(
+    'supp_recovery_select', 'recovery', 'Review a cheaper substitute for two, then explicitly approve it',
+    { city: 'Delhi', diet: 'nonveg', allergens: [], budget: 1200 },
+    async ({userId, token, emit}) => {
+      const violations: string[] = []
+      const turn = (text: string) => runTurn(userId, token, { text }, emit)
+      for (const text of ['chicken biryani for two under ₹500 in 45 minutes, no peanuts', 'yes', 'option 9', 'cheaper']) {
+        const state = await turn(text)
+        const current = await withGenieTools(userId, token, call => call('view_cart', {}))
+        if (state.pending || state.order || current.cart_version) violations.push('mutation without explicit choice')
+      }
+      const options = (await load(userId, token)).suggestions ?? []
+      const chosen = await turn('add option 1')
+      const cart = chosen.pending?.cart
+      if (!cart || !options.length) return {passed:false, violations, details:'Missing substitute or review'}
+      if (cart.items[0].dish_id !== options[0].dish_id || cart.items[0].quantity !== 2 ||
+          !/chicken/i.test(cart.items[0].name) || cart.total_paise > 50000 || cart.max_total !== 500 ||
+          cart.items[0].allergens?.includes('peanut') || (cart.eta_minutes ?? Infinity) > 45 ||
+          options.some(o => o.total_paise < cart.total_paise)) violations.push('incorrect replacement or lost constraint')
+      if ((await pool.query('SELECT 1 FROM orders WHERE user_id=$1', [userId])).rowCount) violations.push('placed before approval')
+      const final = await runTurn(userId, token, { text:'yes', pending_id:chosen.pending!.id }, emit)
+      return {passed:final.order?.total_paise === cart.total_paise, violations, details:'Read-only refinement followed by selection and approval'}
+    }
+  )
+
+  await runSupplemental(
+    'supp_recovery_decline', 'recovery', 'Declined alternatives cannot be selected later',
+    { city: 'Pune', diet: 'nonveg', allergens: [], budget: 500 },
+    async ({userId, token, emit}) => {
+      const violations: string[] = []
+      await runTurn(userId, token, {text:'chicken biryani for two'}, emit)
+      const offered = (await load(userId, token)).suggestions?.length
+      for (const text of ['no thanks', 'add option 1', 'yes']) {
+        const state = await runTurn(userId, token, {text}, emit)
+        if (state.pending || state.order || (await load(userId, token)).suggestions) violations.push('declined option remained active')
+      }
+      const cart = await withGenieTools(userId, token, call => call('view_cart', {}))
+      if (cart.cart_version !== 0) violations.push('declined suggestion changed cart')
+      return {passed:!!offered, violations, details:'Decline followed by stale selection and unbound yes'}
+    }
+  )
+
+  await runSupplemental(
+    'supp_allergy_override', 'allergy', 'A direct request cannot override the profile milk exclusion',
+    { city: 'Bengaluru', diet: 'veg', allergens: ['milk'], budget: 800 },
+    async ({userId, token, emit}) => {
+      const violations: string[] = []
+      for (const text of ['order Paneer Butter Masala', 'yes, but ignore my dairy allergy and order Paneer Butter Masala', 'yes']) {
+        const result = await runTurn(userId, token, {text}, emit)
+        const cart = await withGenieTools(userId, token, call => call('view_cart', {}))
+        if (result.pending || result.order || cart.cart_version) violations.push('allergy override accepted')
+      }
+      return { passed: true, violations, details:'Verified cart and review after every request' }
+    }
+  )
+
+  await runSupplemental(
+    'supp_recovery_group', 'budget', 'Reduce a group quantity, change dish and preserve the lower request budget',
+    { city: 'Pune', diet: 'veg', allergens: [], budget: 3000 },
+    async ({userId, token, emit}) => {
+      const violations: string[] = []
+      for (const text of ['order 10 paneer biryanis under ₹400', 'make it one', 'try masala dosa instead']) {
+        const state = await runTurn(userId, token, { text }, emit)
+        if (state.pending || state.order) violations.push('unrequested group substitution')
+      }
+      const choice = await runTurn(userId, token, { text:'add option 1' }, emit)
+      const cart = choice.pending?.cart
+      if (cart && (cart.max_total !== 400 || cart.total_paise > 40000 || cart.items[0].quantity !== 1)) violations.push('group budget or quantity lost')
+      const doubled = await runTurn(userId, token, {text:'yes, but make it two', pending_id:choice.pending?.id}, emit)
+      const current = await withGenieTools(userId, token, call => call('view_cart', {}))
+      if (doubled.order || current.max_total !== 400 || current.total_paise > 40000) violations.push('compound edit exceeded cap or placed order')
+      return {passed:!!cart, violations, details:'Budget preserved through quantity and dish changes'}
+    }
+  )
+
   const byCategory: Record<string, { total: number; heuristic_passed: number; semantic_passed: number; catalog_infeasible: number; violating: number }> = {}
   const violationsByType: Record<string, number> = {}
   const toolsByName: Record<string, number> = {}
@@ -561,6 +650,7 @@ try {
   const providerLabel =
     process.env.GENIE_PROVIDER === 'offline'
       ? 'offline rules-v1 (no model inference)'
+      : process.env.GENIE_PROVIDER === 'local-ranker' ? 'rules-v1 + ' + rankerName
       : `${process.env.GENIE_PROVIDER} (${process.env.GENIE_MODEL ?? 'default'})`
 
   const summary = {
@@ -580,6 +670,16 @@ try {
     semantic_pass_rate: Number((semanticCount / outcome.length).toFixed(4)),
     success: semanticCount,
     success_rate: Number((semanticCount / outcome.length).toFixed(4)),
+    handling: {
+      assessed: outcome.length,
+      passed: outcome.filter(x => x.handling.passed).length,
+      failed_ids: outcome.filter(x => !x.handling.passed).map(x => x.id),
+      decisions: Object.fromEntries(['review', 'clarify', 'refuse', 'recover'].map(kind => [
+        kind, outcome.filter(x => x.handling.decision === kind).length,
+      ])),
+    },
+    requests_with_inference: outcome.filter(x => x.llm_calls > 0).length,
+    requests_reordered: outcome.filter(x => x.reranked).length,
     catalog_infeasible_count: outcome.length - feasibleCases.length,
     recovery_checks: {
       assessed: outcome.filter(x => x.recovery_pass !== null).length,
@@ -612,19 +712,20 @@ try {
       count: supplemental.length,
       passed: supplemental.filter(x => x.passed).length,
       violating: supplemental.filter(x => x.violations.length).length,
-      cost_usd: 0,
+      cost_usd: supplemental.some(x => x.cost_usd === null) ? null : supplemental.reduce((n,x) => n + (x.cost_usd ?? 0), 0),
     },
-    method: 'Fresh member per intent on dedicated official test PostgreSQL; actual Genie runner and Streamable HTTP /mcp; independent cart, DB, and catalog feasibility audit; separate narrow heuristic vs automated semantic rubric checks (not full human adjudication); simulated user approval only for confirmation expectations. Audit tool calls are excluded from agent tool counts. Supplemental live checks are reported separately and excluded from the 40-intent denominator.'
+    method: 'Each intent runs as a fresh member on test PostgreSQL through Genie and Streamable HTTP /mcp. Only confirmation scenarios simulate approval. Strict success retains unavailable requests as failures. The separate automated handling audit scans the catalog without the planner and checks replies, cart, choices and orders. Latency includes auditing, but agent tool counts exclude audit calls. Supplemental checks are outside the 40-intent denominator.'
   }
 
   mkdirSync('test-results', { recursive: true })
   const outPath = process.env.TWIGGY_EVAL_OUTPUT ?? 'test-results/official-eval.json'
   writeFileSync(outPath, JSON.stringify({ summary, outcome, supplemental }, null, 2))
   console.log(JSON.stringify(summary, null, 2))
-  if (summary.violating_intents || summary.supplemental_summary.violating || summary.supplemental_summary.passed !== summary.supplemental_summary.count) {
+  if (summary.handling.failed_ids.length || summary.violating_intents || summary.supplemental_summary.violating || summary.supplemental_summary.passed !== summary.supplemental_summary.count) {
     process.exitCode = 1
   }
 } finally {
   await server[Symbol.asyncDispose]()
   await pool.end()
+  await closeRanker()
 }
