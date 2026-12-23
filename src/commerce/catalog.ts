@@ -3,7 +3,7 @@ import { city } from '../accounts.ts'
 import type { Restaurant } from '../data/schema.ts'
 import { Fault } from '../errors.ts'
 import { DELIVERY_FEE_PAISE, normalizeAllergens, paise } from '../policy.ts'
-import type { Dish, Filters } from './schemas.ts'
+import type { Diagnosis, Dish, Filters } from './schemas.ts'
 
 type Diet = 'jain' | 'veg' | 'eggetarian' | 'nonveg'
 export type Profile = {
@@ -161,6 +161,44 @@ export function tokenMatchKind(
   return null
 }
 
+// Only the aggregate price floor can exceed the cap. All returned dishes
+// still pass inspect(), the normal search filters and the group budget.
+function diagnose(rows: Row[], profile: Profile, limits: Limits, input: Filters,
+  target: NonNullable<Filters['diagnose']>, cap: number): Diagnosis {
+  const branch = target.restaurant?.toLowerCase()
+  const tokens = tokenizeQuery(target.query)
+  let foundRestaurant = false, foundDish = false, open = false, compatible = false
+  let cityPrice = Infinity, targetPrice = Infinity
+  for (const row of rows) {
+    const name = row.restaurant_name.toLowerCase()
+    const atBranch = !branch || (/\d$/.test(branch) ? name === branch : name.includes(branch))
+    if (atBranch) foundRestaurant = true
+    const matches = atBranch && (!target.cuisine || row.cuisine.toLowerCase() === target.cuisine.toLowerCase()) &&
+      tokenMatchKind(row, tokens, false) === 'dish'
+    if (matches) foundDish = true
+    if (!row.is_open || !row.available) continue
+    if (matches) open = true
+    const { issues } = inspect(profile, limits, row)
+    if (issues.some(issue => issue.startsWith('ALLERGEN_') || issue === 'DIET_CONFLICT')) continue
+    if (matches) compatible = true
+    if (issues.some(issue => issue !== 'BUDGET_EXCEEDED') ||
+        (input.spice && input.spice !== row.spice_level) || row.restaurant_rating < (input.min_rating ?? 0)) continue
+    cityPrice = Math.min(cityPrice, row.price_paise)
+    if (matches) targetPrice = Math.min(targetPrice, row.price_paise)
+  }
+  const price = Number.isFinite(targetPrice) ? targetPrice : cityPrice
+  const total = price * target.quantity + deliveryFee
+  const unitTooExpensive = price + deliveryFee > budget(profile, limits)
+  return {
+    reason: !foundRestaurant && branch ? 'missing_restaurant' : !foundDish ? 'missing_dish'
+      : !open ? 'closed' : !compatible ? 'diet_or_allergens' : !Number.isFinite(targetPrice) ? 'other_filters'
+      : unitTooExpensive || total > cap ? 'budget' : 'available',
+    price_scope: Number.isFinite(targetPrice) ? 'target' : 'city',
+    minimum_total_paise: Number.isFinite(total) ? total : null,
+    affordable_quantity: unitTooExpensive ? 0 : Math.max(0, Math.min(20, Math.floor((cap - deliveryFee) / price))),
+  }
+}
+
 export async function discover(
   client: Pick<PoolClient, 'query'>,
   profile: Profile,
@@ -170,15 +208,19 @@ export async function discover(
 ) {
   if (input.city && city.parse(input.city) !== profile.city) throw new Fault('OUTSIDE_CITY')
   const limits = narrow(state, input, input.max_price, input.max_price_inr)
-  const maxDishPaise = budget(profile, limits) - deliveryFee
+  const target = input.diagnose
+  const unitLimit = budget(profile, limits) - deliveryFee
+  const cap = target ? Math.min(budget(profile, state), paise(target.max_total_inr)) : budget(profile, limits)
+  const maxDishPaise = Math.min(unitLimit, Math.floor((cap - deliveryFee) / (target?.quantity ?? 1)))
 
   // Push city, open, restaurant, and coarse price predicates into SQL (for get_menu keep restaurant lookup intact for 404/CLOSED errors).
   const sql = restaurantId
     ? catalog + ' WHERE r.city = $1 AND r.restaurant_id = $2 ORDER BY d.dish_id'
+    : target ? catalog + ' WHERE r.city = $1 ORDER BY d.dish_id'
     : catalog +
     ` WHERE r.city = $1 AND r.is_open = true AND d.available = true AND d.price_paise <= $2
         ORDER BY d.dish_id`
-  const params = restaurantId ? [profile.city, restaurantId] : [profile.city, Math.max(0, maxDishPaise)]
+  const params = restaurantId ? [profile.city, restaurantId] : target ? [profile.city] : [profile.city, Math.max(0, maxDishPaise)]
   const { rows } = await client.query<Row>(sql, params)
 
   if (restaurantId && !rows.length) throw new Fault('RESTAURANT_NOT_FOUND', 404)
@@ -202,6 +244,7 @@ export async function discover(
   const cuisine = input.cuisine?.toLowerCase()
 
   for (const row of rows) {
+    if (target && row.price_paise > maxDishPaise) continue
     if (input.min_rating && row.restaurant_rating < input.min_rating) continue
     if (input.spice && row.spice_level !== input.spice) continue
     if (cuisine && !row.cuisine.toLowerCase().includes(cuisine) && !row.cuisines.some(c => c.toLowerCase().includes(cuisine))) {
@@ -234,6 +277,7 @@ export async function discover(
   for (const hit of hits) {
     hit.dishes.sort(
       (a, b) =>
+        (input.sort_by === 'price' ? a.price_paise - b.price_paise : input.sort_by === 'rating' ? b.rating - a.rating : 0) ||
         a.eta_minutes - b.eta_minutes ||
         b.rating - a.rating ||
         a.total_paise - b.total_paise ||
@@ -259,6 +303,7 @@ export async function discover(
       a.restaurant_id.localeCompare(b.restaurant_id)
   )
   return {
+    ...(target && { diagnosis: diagnose(rows, profile, limits, input, target, cap) }),
     restaurants: hits.slice(cursor, end).map(({ dishMatch: _m, ...rest }) => rest),
     next_cursor: end < hits.length ? end : null,
   }

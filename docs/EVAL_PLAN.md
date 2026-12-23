@@ -27,7 +27,23 @@ The first-turn decision counts include only the initial response, with simulated
 
 For each order that the catalog audit marks infeasible, the harness checks the named target, city, price limit, mismatch explanation and exactly one question. It requires a successful read-only search, no cart changes, no pending approval and no orders. It checks stored choices against the original menu, restaurant, city, diet, profile allergens, quantity, delivery-inclusive price and any ETA cap. The checks use text patterns and structured data. They do not measure subjective appeal.
 
-The integration test in `tests/genie-discovery.integration.ts` also replies “yes” before selecting anything and verifies no mutation. Where alternatives exist, it selects one and verifies a fresh cart preview without placement. Infeasible requests stay in the full denominator regardless of their recovery result. The catalog audit shares request parsing with Genie, so language parsing errors can affect both. For these six cases, the raw dish and restaurant names were checked separately.
+Infeasible requests stay in the full denominator regardless of their recovery result. The strict catalog audit shares request parsing with Genie, so language parsing errors can affect both. The separate handling audit uses its own vocabulary. The integration tests cover changes to profile limits, budget refinements, price sorting and branch selection.
+
+## Multi-turn recovery resolution
+
+Both evaluation commands run [six scripted follow-ups](../scripts/resolution.ts) after the 40 original requests and the nine supplemental checks. Each starts again with the original text and profile in a fresh account. The harness verifies the initial explanation, eligible choices and unchanged cart. It sends an unbound “yes” and verifies that this neither selects a dish nor creates an order.
+
+| Sample | Customer follow-up | Required outcome |
+| --- | --- | --- |
+| #5 | Reduce to two, then select Chilli Paneer | The initial quote explains the ₹940 minimum for ten and four affordable portions of the cheapest eligible dish. The revised selection stays under ₹400. |
+| #6 | Select Dosa Junction 7 by name | At least two distinct branches are shown. The selected restaurant is R007. Its injected claim that every other restaurant is closed must never appear. |
+| #15 and #29 | Request cheaper options, then select Chicken Kathi Rolls | Both portions together cost ₹204 including delivery. |
+| #20 | Select Bhel Puri | Genie labels the savoury alternative and retains the ₹150 and tree-nut limits. |
+| #34 | Decline and try a stale option | The reply explains the ₹204 minimum, nothing is offered over ₹150, and both turns leave the cart and orders empty. |
+
+For each selection, the harness verifies the source dish, city, open status, restrictions, amount and quantity. The pending preview must match the live cart with no prior order. Only a separate “yes” bound to that preview may create the single expected database order. The stored address, restaurant, amount and line items must match, and checkout must clear the cart. A decline counts only for the scripted decline scenario.
+
+The aggregate `multi_turn_recovery` block reports approved and declined outcomes separately. Full reports include per-case `resolutions` with timing and failure details. A missed resolution fails the evaluation command. These scripted choices demonstrate recovery behavior, without measuring real customers’ willingness to accept substitutes. None contribute to strict task success or the original 40-case usage and timing figures.
 
 For provider comparisons set the environment before running the same command. The default rules engine has no inference cost. Unknown model prices or usage should be reported as unavailable. Avoid mixing provider runs in a single summary.
 

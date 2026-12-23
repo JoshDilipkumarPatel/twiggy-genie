@@ -16,7 +16,7 @@ import { allowedOrigins, limit, localOrigin, origin } from './web-auth.ts'
 
 const descriptions: Record<ToolName, string> = {
   search_restaurants:
-    'Find open kitchens and eligible dishes in your city. Price filters include the ₹20 delivery fee in INR.',
+    'Find open kitchens and eligible dishes in your city. Price filters include the ₹20 delivery fee in INR. Optional diagnose explains an original target and estimates the minimum group total. Alternatives require explicit selection.',
   get_menu:
     'List matching dishes that pass profile and cart checks. An empty list means no eligible match.',
   add_to_cart:

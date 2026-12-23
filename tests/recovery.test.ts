@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { continueRequest, rankAlternatives, type Candidate } from '../src/genie/recovery.ts'
+import { continueRequest, rankAlternatives, similarBranch, type Candidate } from '../src/genie/recovery.ts'
 
 function choice(name: string, cuisine: string, price: number, eta: number, rating: number): Candidate {
   return {
@@ -41,4 +41,13 @@ test('Changing the dish retains stricter filters and combines exclusions', () =>
   assert.deepEqual(next.filters, {
     diet: 'jain', query: 'dosa', max_price_inr: 300, max_eta_minutes: 20, exclude_allergens: ['soy', 'milk'],
   })
+})
+
+test('Price ties favor the quicker delivery, and a matching number must be the entire branch number', () => {
+  const options = [choice('Chicken Roll', 'Street Food', 92, 42, 4.9), choice('Chicken Roll (Regular)', 'Street Food', 92, 37, 3.5)]
+  const sorted = rankAlternatives(options, { filters: {query:'chicken biryani'}, mode:'suggest', quantity:2 }, 50000, 'cheaper')
+  assert.equal(sorted[0].d.eta_minutes, 37)
+  assert.equal(similarBranch('spice house 7', 'Dosa Junction 7'), true)
+  assert.equal(similarBranch('spice house 7', 'Dosa Junction 70'), false)
+  assert.equal(similarBranch('spice house 7', 'Spice Kitchen 79'), true)
 })

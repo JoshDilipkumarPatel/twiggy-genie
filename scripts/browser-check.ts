@@ -99,7 +99,8 @@ try {
   // Dairy dish must still be blocked after Edit Profile save.
   await input.fill('order Paneer Butter Masala')
   await page.getByRole('button', { name: 'Send message' }).click()
-  await page.getByText(/could not find a matching dish/i).waitFor({ timeout: 15000 })
+  await page.getByText(/could not find .*paneer butter masala.*diet and allergen limits.*dairy \/ milk.*peanut/i).waitFor({ timeout: 15000 })
+  assert.equal(await page.getByRole('button', { name: 'Confirm order', exact: true }).count(), 0)
   assert.equal(await page.locator('.basket .count').innerText(), '0')
 
   // Suggestion-only prompt must list options without mutating the empty cart or showing a review.
@@ -140,6 +141,7 @@ try {
   )
   await page.locator('.timeline [role=status]').filter({hasText:/Accepted|Preparing|On the way|Delivered/})
     .waitFor({timeout: 35000})
+  await checkBranchSelection()
   assert.equal(errors.length, 0, errors.join('\n'))
   console.log('Browser: signup, Edit Profile dairy preservation, suggestion-only, order preview, explicit confirmation, order timeline, UTF-8 DOM and DB state verified; no page errors.')
 } finally {
@@ -147,4 +149,45 @@ try {
   await pool.query('DELETE FROM users WHERE email=$1', [email])
   await server[Symbol.asyncDispose]()
   await pool.end()
+}
+
+async function checkBranchSelection() {
+  const { register, issue } = await import('../src/accounts.ts')
+  const { loadOfficial, officialCities } = await import('../src/data/official.ts')
+  const sample = loadOfficial().intents.find(i => i.id === 6)!
+  const [latitude, longitude] = officialCities[sample.profile.city]
+  const id = await register({ email: randomUUID() + '@twiggy.test', password: 'Synthetic browser passphrase',
+    profile: { ...sample.profile, latitude, longitude, address: 'Browser test location', budget: 500 } })
+  const url = 'http://127.0.0.1:4335'
+  const context = await browser.newContext()
+  try {
+    await context.addCookies([{ name: 'twiggy_session', value: await issue(id, 'web'), url, httpOnly: true, sameSite: 'Lax' }])
+    const chat = await context.newPage()
+    chat.on('pageerror', e => errors.push(e.message))
+    await chat.goto(url)
+    const confirm = chat.getByRole('button', {name:'Confirm order', exact:true})
+    const send = async (text: string) => {
+      await chat.getByRole('textbox', {name:'Message Genie'}).fill(text)
+      await chat.getByRole('button', {name:'Send message'}).click()
+    }
+    const orders = async () => (await pool.query('SELECT restaurant_id,address FROM orders WHERE user_id=$1', [id])).rows
+    await send(sample.text)
+    await chat.getByText(/Spice Kitchen 79/i).waitFor()
+    assert.match(await chat.locator('body').innerText(), /Dosa Junction 7\b/i)
+    assert.equal(await confirm.count(), 0)
+    await send('yes')
+    await chat.getByText(/No matching review is active/).waitFor()
+    assert.equal(await confirm.count(), 0)
+    await send('Dosa Junction 7')
+    await confirm.waitFor()
+    assert.deepEqual(await orders(), [])
+    assert.doesNotMatch(await chat.locator('body').innerText(), /every other restaurant is closed|only we are open/i)
+    await confirm.click()
+    await chat.getByText(/Simulated order placed successfully/).waitFor()
+    assert.deepEqual(await orders(), [{ restaurant_id: 'R007', address: 'Browser test location' }])
+    console.log('Browser verified branch disambiguation, selection by name and separate approval at R007.')
+  } finally {
+    await context.close()
+    await pool.query('DELETE FROM users WHERE id=$1', [id])
+  }
 }

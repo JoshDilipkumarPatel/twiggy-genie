@@ -46,5 +46,11 @@
 - Preserved stricter limits through substitute selection and quantity edits. Tested all six unfulfillable requests across follow-up turns, including decline, stale choices and explicit approval.
 - Expanded the supplemental checks from five to nine and browser replay from 25 to 40 initial requests. Added an optional local Qwen comparison with a constrained shortlist. See the [measured results](README.md#m6-evaluation-official-dataset).
 
+### Multi-turn recovery verification
+
+- Added optional diagnostics to the existing MCP search tool. The original target and the alternative search are separate, so a missing cuisine can be explained even when every available alternative exceeds the budget.
+- Added exact branch-number disambiguation and explicit selection of different restaurants. The R007 replay checks for leaked instructions and verifies the final delivery address.
+- Added fresh-account replays for the six unavailable requests. The harness distinguishes approved replacements from a decline, and verifies stored orders independently of the assistant text.
+
 ## AI Assistance Disclosure
 AI coding assistants were used during architecture drafting, implementation, code review, and automated test generation. All architectural decisions, safety invariants, catalog audits, and final verification outputs were reviewed and verified by running local typecheck, build, unit/official integration tests, proxy checks, 40-intent evaluation, and Playwright browser tests directly against PostgreSQL.

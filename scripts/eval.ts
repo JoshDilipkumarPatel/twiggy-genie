@@ -26,6 +26,7 @@ const { pool } = await import('../src/db.ts')
 const { runTurn } = await import('../src/genie/flow.ts')
 const { load } = await import('../src/genie/state.ts')
 const { withGenieTools } = await import('../src/mcp-client.ts')
+const { runResolutions } = await import('./resolution.ts')
 const { normalizeAllergens } = await import('../src/policy.ts')
 const { readRequest } = await import('../src/genie/planner.ts')
 const { tokenizeQuery, tokenMatchKind } = await import('../src/commerce/catalog.ts')
@@ -616,6 +617,7 @@ try {
     }
   )
 
+  const resolutions = await runResolutions(data)
   const byCategory: Record<string, { total: number; heuristic_passed: number; semantic_passed: number; catalog_infeasible: number; violating: number }> = {}
   const violationsByType: Record<string, number> = {}
   const toolsByName: Record<string, number> = {}
@@ -681,6 +683,17 @@ try {
     requests_with_inference: outcome.filter(x => x.llm_calls > 0).length,
     requests_reordered: outcome.filter(x => x.reranked).length,
     catalog_infeasible_count: outcome.length - feasibleCases.length,
+    multi_turn_recovery: {
+      assessed: resolutions.length,
+      resolved: resolutions.filter(x => x.resolution !== 'failed').length,
+      approved: resolutions.filter(x => x.resolution === 'approved').length,
+      declined: resolutions.filter(x => x.resolution === 'declined').length,
+      failed_ids: resolutions.filter(x => x.resolution === 'failed').map(x => x.id),
+      tools: resolutions.reduce((n, x) => n + x.tools, 0),
+      turns: resolutions.reduce((n, x) => n + x.turns, 0),
+      cases: resolutions.map(({ id, resolution, total_inr }) => ({ id, resolution, total_inr })),
+      cost_usd: resolutions.some(x => x.cost_usd == null) ? null : resolutions.reduce((n,x) => n + (x.cost_usd ?? 0), 0),
+    },
     recovery_checks: {
       assessed: outcome.filter(x => x.recovery_pass !== null).length,
       passed: outcome.filter(x => x.recovery_pass).length,
@@ -714,14 +727,14 @@ try {
       violating: supplemental.filter(x => x.violations.length).length,
       cost_usd: supplemental.some(x => x.cost_usd === null) ? null : supplemental.reduce((n,x) => n + (x.cost_usd ?? 0), 0),
     },
-    method: 'Each intent runs as a fresh member on test PostgreSQL through Genie and Streamable HTTP /mcp. Only confirmation scenarios simulate approval. Strict success retains unavailable requests as failures. The separate automated handling audit scans the catalog without the planner and checks replies, cart, choices and orders. Latency includes auditing, but agent tool counts exclude audit calls. Supplemental checks are outside the 40-intent denominator.'
+    method: 'Each intent runs as a fresh member on test PostgreSQL through Genie and Streamable HTTP /mcp. Only confirmation scenarios simulate approval. Strict success retains unavailable requests as failures. The separate automated handling audit scans the catalog without the planner and checks replies, cart, choices and orders. Latency includes auditing, but agent tool counts exclude audit calls. Six scripted recovery replays and nine supplemental checks use fresh accounts outside the 40-intent scores, latency and tool counts.'
   }
 
   mkdirSync('test-results', { recursive: true })
   const outPath = process.env.TWIGGY_EVAL_OUTPUT ?? 'test-results/official-eval.json'
-  writeFileSync(outPath, JSON.stringify({ summary, outcome, supplemental }, null, 2))
+  writeFileSync(outPath, JSON.stringify({ summary, outcome, supplemental, resolutions }, null, 2))
   console.log(JSON.stringify(summary, null, 2))
-  if (summary.handling.failed_ids.length || summary.violating_intents || summary.supplemental_summary.violating || summary.supplemental_summary.passed !== summary.supplemental_summary.count) {
+  if (summary.multi_turn_recovery.failed_ids.length || summary.handling.failed_ids.length || summary.violating_intents || summary.supplemental_summary.violating || summary.supplemental_summary.passed !== summary.supplemental_summary.count) {
     process.exitCode = 1
   }
 } finally {

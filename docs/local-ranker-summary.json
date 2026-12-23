@@ -26,13 +26,55 @@
       "recover": 6
     }
   },
-  "requests_with_inference": 20,
+  "requests_with_inference": 21,
   "requests_reordered": 8,
   "catalog_infeasible_count": 6,
+  "multi_turn_recovery": {
+    "assessed": 6,
+    "resolved": 6,
+    "approved": 5,
+    "declined": 1,
+    "failed_ids": [],
+    "tools": 53,
+    "turns": 27,
+    "cases": [
+      {
+        "id": 5,
+        "resolution": "approved",
+        "total_inr": 388
+      },
+      {
+        "id": 6,
+        "resolution": "approved",
+        "total_inr": 168
+      },
+      {
+        "id": 15,
+        "resolution": "approved",
+        "total_inr": 204
+      },
+      {
+        "id": 20,
+        "resolution": "approved",
+        "total_inr": 134
+      },
+      {
+        "id": 29,
+        "resolution": "approved",
+        "total_inr": 204
+      },
+      {
+        "id": 34,
+        "resolution": "declined",
+        "total_inr": null
+      }
+    ],
+    "cost_usd": 0
+  },
   "recovery_checks": {
     "assessed": 6,
     "passed": 6,
-    "with_alternatives": 3,
+    "with_alternatives": 4,
     "failed_ids": []
   },
   "feasible_count": 34,
@@ -84,25 +126,25 @@
       "violating": 0
     }
   },
-  "total_tools": 140,
-  "avg_tools": 3.5,
+  "total_tools": 147,
+  "avg_tools": 3.67,
   "p50_tools": 3,
   "p95_tools": 6,
   "tools_by_name": {
     "view_cart": 40,
-    "search_restaurants": 44,
+    "search_restaurants": 51,
     "get_menu": 17,
     "add_to_cart": 17,
     "preview_order": 17,
     "place_order": 5
   },
-  "llm_calls": 20,
-  "prompt_tokens": 3993,
-  "completion_tokens": 20,
+  "llm_calls": 21,
+  "prompt_tokens": 4165,
+  "completion_tokens": 21,
   "cached_tokens": 0,
-  "avg_latency_ms": 1323.45,
-  "p50_latency_ms": 137,
-  "p95_latency_ms": 2858,
+  "avg_latency_ms": 1620.4,
+  "p50_latency_ms": 1469,
+  "p95_latency_ms": 3437,
   "cost_usd": 0,
   "utf8_clean": true,
   "default_budget_inr": 500,
@@ -112,5 +154,5 @@
     "violating": 0,
     "cost_usd": 0
   },
-  "method": "Each intent runs as a fresh member on test PostgreSQL through Genie and Streamable HTTP /mcp. Only confirmation scenarios simulate approval. Strict success retains unavailable requests as failures. The separate automated handling audit scans the catalog without the planner and checks replies, cart, choices and orders. Latency includes auditing, but agent tool counts exclude audit calls. Supplemental checks are outside the 40-intent denominator."
+  "method": "Each intent runs as a fresh member on test PostgreSQL through Genie and Streamable HTTP /mcp. Only confirmation scenarios simulate approval. Strict success retains unavailable requests as failures. The separate automated handling audit scans the catalog without the planner and checks replies, cart, choices and orders. Latency includes auditing, but agent tool counts exclude audit calls. Six scripted recovery replays and nine supplemental checks use fresh accounts outside the 40-intent scores, latency and tool counts."
 }

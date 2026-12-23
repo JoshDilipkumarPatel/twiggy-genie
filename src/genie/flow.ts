@@ -6,9 +6,9 @@ import type { Cart, Dish, Preview, ToolName } from '../commerce/schemas.ts'
 import { pool } from '../db.ts'
 import { Fault } from '../errors.ts'
 import { localRank } from './local-ranker.ts'
-import { continueRequest, rankAlternatives, type Candidate, type Preference } from './recovery.ts'
+import { continueRequest, explainMiss, rankAlternatives, similarBranch, type Candidate, type Preference } from './recovery.ts'
 import { withGenieTools, type CallTool } from '../mcp-client.ts'
-import { ALLERGEN_LABELS, DELIVERY_FEE_PAISE, HIGH_VALUE_THRESHOLD_PAISE } from '../policy-constants.ts'
+import { DELIVERY_FEE_PAISE, HIGH_VALUE_THRESHOLD_PAISE } from '../policy-constants.ts'
 import {
   activeProvider,
   clean,
@@ -127,10 +127,7 @@ function matchesBranch(name: string, requested: string) {
 }
 
 function relatedSearch(r: Request) {
-  if (r.restaurant) {
-    if (r.filters.query) return r.filters.query
-    return tokenizeQuery(r.restaurant).find(t => /^[a-z]{4,}$/.test(t))
-  }
+  if (r.restaurant) return r.filters.query
   const words = tokenizeQuery(r.filters.query)
   if (words.length < 2) return
   // Preserve the requested main ingredient, never silently change the protein.
@@ -385,7 +382,7 @@ export async function runTurn(userId: string, session: string, input: unknown, e
           clearSuggestions(c)
           throw new Fault('CART_CHANGED')
         }
-        if (recovery && /^(?:start over|forget that|stop|cancel|none of these)$/.test(command)) {
+        if (recovery && /^(?:start over|forget that|stop|stop here|cancel|none of these)$/.test(command)) {
           clearSuggestions(c)
           answer = 'I stopped that search. Your cart is unchanged.'
           return
@@ -442,8 +439,19 @@ export async function runTurn(userId: string, session: string, input: unknown, e
           return
         }
 
+        const budgetEdit = recovery && /^(?:change|raise|increase|lower|reduce|revise|update|set) (?:my |the )?budget\b(?: to)?\s*(.*)$/.exec(command)
+        let revised: Request | undefined
+        if (budgetEdit) {
+          const previous = Math.min(cart.max_total, recovery.request.filters.max_price_inr ?? Infinity)
+          const amount = /^₹?\s*(\d+(?:\.\d{1,2})?)$/.exec(budgetEdit[1])
+          if (!amount || !Number(amount[1]) || Number(amount[1]) > previous) {
+            answer = 'I kept your current limit of ' + fmt(Math.round(previous * 100)) + '. To raise your profile budget, edit your profile. To change a request limit, say “start over” and give me a new request.'
+            return
+          }
+          revised = { filters: { max_price_inr: Number(amount[1]) }, mode: 'suggest' }
+        }
         const swap = /^(?:yes\s*,?\s*but\s+)?(?:swap|replace|change)\s+(?:the\s+)?(.+?)\s+(?:for|with|to)\s+(.+)$/.exec(command)
-        if (swap) {
+        if (swap && !revised) {
           clearSuggestions(c)
           const targetLines = cart.items.filter(d => d.name.toLowerCase().includes(swap[1]))
           if (targetLines.length !== 1) {
@@ -524,6 +532,9 @@ export async function runTurn(userId: string, session: string, input: unknown, e
               return
             }
             chosen = c.suggestions[idx]
+          } else if (recovery?.request.restaurant && c.suggestions.some(s => s.restaurant_name.toLowerCase() === command)) {
+            const matches = c.suggestions.filter(s => s.restaurant_name.toLowerCase() === command)
+            if (matches.length === 1) chosen = matches[0]
           } else if (namedPick) {
             const matches = c.suggestions.filter(s =>
               s.name.toLowerCase().includes(namedPick[1]) ||
@@ -572,7 +583,7 @@ export async function runTurn(userId: string, session: string, input: unknown, e
         const followUp = recovery ? command.replace(/^(?:how about|what about|try|instead try) /, '').replace(/ instead$/, '') : text
         const parsed = recovery && (qty || preference)
           ? { ...recovery.request, quantity: qty ? count(qty[1]) : recovery.request.quantity, mode: 'suggest' as const }
-          : await plan(followUp, emit)
+          : revised ?? await plan(followUp, emit)
         const request = recovery ? continueRequest(recovery.request, parsed) : parsed
         if (recovery && !/^(?:add|order|get me|give me)\b/.test(command)) request.mode = 'suggest'
         clearSuggestions(c)
@@ -598,11 +609,15 @@ export async function runTurn(userId: string, session: string, input: unknown, e
         // Quantity-aware discovery: reserve the delivery fee once and narrow the per-item search.
         const single = Math.floor((cap - DELIVERY_FEE_PAISE) / q) + DELIVERY_FEE_PAISE
         if (single <= DELIVERY_FEE_PAISE) {
-          answer = 'The requested quantity cannot fit your budget. Would you like fewer items?'
+          if (!cart.items.length && (request.mode === 'order' || recovery)) {
+            c.recovery = { request, version: cart.cart_version, expiresAt: new Date(Date.now() + SUGGESTION_TTL_MS).toISOString() }
+          }
+          answer = 'Your limit of ' + fmt(cap) + ' leaves too little after delivery. Would you like to start over with a different budget?'
           return
         }
 
-        const search = { ...f, max_price_inr: single / 100, limit: 25 }
+        const sort_by = preference === 'cheaper' ? 'price' : preference === 'best rated' ? 'rating' : 'eta'
+        const search = { ...f, max_price_inr: single / 100, limit: 25, sort_by }
         const hit = await call('search_restaurants', request.restaurant ? { ...search, query: request.restaurant } : search)
 
         let candidates: Candidate[] = []
@@ -650,39 +665,37 @@ export async function runTurn(userId: string, session: string, input: unknown, e
           !candidates.length ||
           (request.meal && ['dinner', 'lunch'].includes(request.meal) && mealTier(candidates[0].d, request) >= 2)
         ) {
-          const target = request.restaurant ?? f.query ?? f.cuisine ?? request.meal ?? 'your request'
-          const excluded = [...new Set([...c.profile.allergens, ...(f.exclude_allergens ?? [])])]
-          const allergy = excluded.length ? ' I kept your exclusions for ' + excluded.map(a => ALLERGEN_LABELS[a] ?? a).join(', ').toLowerCase() + '.' : ''
-          const subject = request.restaurant ? 'an eligible menu at' : 'a matching dish for'
-          const reason = `I could not find ${subject} “${target}” in ${c.profile.city} within ${fmt(cap)} including delivery.${allergy}`
           if (!cart.items.length && (request.mode === 'order' || recovery)) {
             c.recovery = { request, version: cart.cart_version, expiresAt: new Date(Date.now() + SUGGESTION_TTL_MS).toISOString() }
           }
           const query = relatedSearch(request)
           candidates = []
-          if (query && c.recovery) {
-            const related = await call('search_restaurants', { ...search, query })
+          const dessert = f.cuisine === 'Desserts' && !request.restaurant
+          const related = c.recovery ? await call('search_restaurants', {
+            ...f, query, cuisine: dessert ? undefined : f.cuisine, limit: 25,
+            sort_by: preference ? sort_by : 'price',
+            diagnose: { query: f.query, cuisine: f.cuisine, restaurant: request.restaurant, quantity: q, max_total_inr: cap / 100 },
+          }) : undefined
+          const { reason, question } = explainMiss(request, c.profile, cap, related?.diagnosis)
+          const otherCourse = dessert && related?.diagnosis?.reason === 'missing_dish'
+          if (related && (query || request.restaurant || otherCourse)) {
             const byRestaurant = !!request.restaurant && !f.query
             candidates = related.restaurants.flatMap(r => r.dishes
               .filter(d => {
-                if (byRestaurant) return tokenizeQuery(r.name).includes(query)
+                if (byRestaurant) return similarBranch(request.restaurant!, r.name)
+                if (otherCourse) return d.cuisine !== 'Desserts'
                 return tokenizeQuery(query).every(t => tokenizeQuery(d.name).includes(t))
               })
               .filter(d => d.price_paise * q + DELIVERY_FEE_PAISE <= cap)
               .map(d => ({ r, d })))
-            candidates = rankAlternatives(candidates, request, cap, preference)
+            candidates = rankAlternatives(candidates, request, cap, preference ?? (q > 1 ? 'cheaper' : undefined))
           }
           if (!candidates.length) {
-            const split = q > 1
-              ? ` For ${q} portions, that leaves ${fmt(single - DELIVERY_FEE_PAISE)} per portion after delivery.`
-              : ''
-            const question = request.restaurant ? 'Which other restaurant should I check?'
-              : q > 1 ? 'Which dish or quantity should I check instead?'
-              : 'Which other dish should I look for within that limit?'
-            answer = reason + split + ' ' + question
+            answer = reason + ' ' + question
             return
           }
-          alternativeFor = reason
+          alternativeFor = reason + (otherCourse ? ' These are savoury alternatives.'
+            : (request.restaurant && !f.query) ? ' These are different restaurants with a similar name or branch number.' : '')
         }
 
         if (process.env.GENIE_PROVIDER === 'local-ranker' && !preference) {
@@ -702,7 +715,7 @@ export async function runTurn(userId: string, session: string, input: unknown, e
           for (const { r, d } of candidates) {
             const tier = mealTier(d, request)
             if (bestTier === 0 && tier > 0) continue
-            const key = alternativeFor
+            const key = alternativeFor && (request.restaurant && !f.query) ? r.restaurant_id : alternativeFor
               ? d.name.toLowerCase().replace(/\s*\([^)]*\)$/, '')
               : `${r.restaurant_id}:${d.name.toLowerCase()}`
             if (seen.has(key)) continue

@@ -79,6 +79,30 @@ async function connect(changes:Record<string,unknown>={}) {
  return {client,call,reject,close}
 }
 
+test('MCP search explains empty results without exposing unaffordable or unsafe options', async () => {
+ const a = await connect({ city:'Bengaluru', diet:'veg', allergens:['peanut'], budget:500 })
+ try {
+  const diagnose = (target: Record<string, unknown>, filters: Record<string, unknown> = {}) =>
+    a.call('search_restaurants', { ...filters, diagnose:{quantity:1, max_total_inr:500, ...target} })
+  const missing = await diagnose({restaurant:'Spice House 7'})
+  assert.equal(missing.diagnosis?.reason, 'missing_restaurant')
+  assert.equal((await diagnose({restaurant:'Spice Junction 13'})).diagnosis?.reason, 'closed')
+  assert.equal((await diagnose({query:'chicken kathi roll'})).diagnosis?.reason, 'diet_or_allergens')
+  assert.equal((await diagnose({query:'peanut chikki'})).diagnosis?.reason, 'diet_or_allergens')
+  assert.equal((await diagnose({query:'mysore masala dosa'}, {max_eta_minutes:1})).diagnosis?.reason, 'other_filters')
+  const group = await diagnose({query:'mysore masala dosa', restaurant:'Chaat Hub 1', quantity:2, max_total_inr:5000})
+  assert.equal(group.diagnosis?.reason, 'budget')
+  assert.equal(group.diagnosis?.price_scope, 'target')
+  assert.equal(group.diagnosis?.affordable_quantity, 1)
+  assert.ok(group.diagnosis!.minimum_total_paise! > 50000)
+  for (const r of group.restaurants) for (const d of r.dishes) {
+    assert.ok(d.price_paise * 2 + 2000 <= 50000 && d.diet === 'veg' && !d.allergens?.includes('peanut'))
+  }
+  assert.doesNotMatch(JSON.stringify(group), /description|only we are open|pre-approved/i)
+  assert.equal((await a.call('view_cart')).cart_version, 0)
+ } finally { await a.close() }
+})
+
 test('real MCP client: official IDs, policy denials, preview and safe retry',async()=>{
  const a=await connect(),b=await connect()
  try {

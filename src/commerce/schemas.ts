@@ -29,7 +29,14 @@ const filters = {
 }
 
 export const inputs = {
-  search_restaurants: z.strictObject({ city: text.max(50).optional(), ...filters }),
+  search_restaurants: z.strictObject({
+    city: text.max(50).optional(), ...filters,
+    sort_by: z.enum(['price', 'rating', 'eta']).optional().describe('Dish priority within each restaurant'),
+    diagnose: z.strictObject({
+      query: text.optional(), cuisine: text.optional(), restaurant: text.optional(),
+      quantity: z.int().min(1).max(20), max_total_inr: money,
+    }).optional().describe('Original target and group budget to explain while searching for alternatives. Outer filters select results.'),
+  }),
   get_menu: z.strictObject({ restaurant_id: text, ...filters }),
   add_to_cart: z.strictObject({
     ...constraints,
@@ -84,8 +91,15 @@ const order = z.strictObject({
   history: z.array(z.strictObject({ status, occurred_at: z.iso.datetime() })),
 })
 const next_cursor = z.int().nonnegative().nullable()
+const diagnosis = z.strictObject({
+  reason: z.enum(['missing_restaurant', 'missing_dish', 'closed', 'diet_or_allergens', 'other_filters', 'budget', 'available']),
+  price_scope: z.enum(['target', 'city']),
+  minimum_total_paise: z.int().positive().nullable(),
+  affordable_quantity: z.int().min(0).max(20),
+})
+export type Diagnosis = z.infer<typeof diagnosis>
 export const outputs = {
-  search_restaurants: z.strictObject({ restaurants: z.array(restaurant), next_cursor }),
+  search_restaurants: z.strictObject({ restaurants: z.array(restaurant), next_cursor, diagnosis: diagnosis.optional() }),
   get_menu: z.strictObject({ restaurant_id: text, name: text, dishes: z.array(dish), next_cursor }),
   add_to_cart: cart,
   view_cart: cart,

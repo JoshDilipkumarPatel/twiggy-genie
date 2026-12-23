@@ -73,7 +73,11 @@ test('Unavailable requests keep the cart empty until a specific alternative is s
       assert.equal((await a.orders()).length, 0)
       if (i.id === 5) {
         assert.match(reply.text, /₹38.00 per portion/)
+        assert.match(reply.text, /₹940\.00 delivered for 10.*up to 4 portions/)
         assert.doesNotMatch(reply.text, /add option/)
+        const blocked = await turn('change my budget to ₹3000')
+        assert.match(blocked.messages.at(-1)!.text, /edit your profile/)
+        assert.equal((await (await a.request('cart')).json()).max_total, 400)
         const fewer = await turn('make it one')
         assert.equal(fewer.pending, null)
         assert.match(fewer.messages.at(-1)!.text, /paneer/i)
@@ -86,7 +90,15 @@ test('Unavailable requests keep the cart empty until a specific alternative is s
       } else if (i.id === 20 || i.id === 34) {
         assert.match(reply.text, /₹150\.00/)
         assert.match(reply.text, /tree nuts/i)
-        assert.doesNotMatch(reply.text, /add option/)
+        if (i.profile.city === 'Mumbai') {
+          assert.match(reply.text, /savoury alternatives/)
+          assert.match(reply.text, /Bhel Puri/)
+          assert.match(reply.text, /Vada Pav/)
+          assert.match(reply.text, /₹134\.00/)
+        } else {
+          assert.doesNotMatch(reply.text, /add option/)
+          assert.match(reply.text, /₹204\.00/)
+        }
         const doubled = await turn('make it two')
         assert.match(doubled.messages.at(-1)!.text, /desserts.*₹150\.00.*2 portions/i)
         assert.equal(doubled.pending, null)
@@ -106,6 +118,12 @@ test('Unavailable requests keep the cart empty until a specific alternative is s
         }
       } else {
         assert.match(reply.text, /Which alternative/)
+        if (i.id === 6) {
+          assert.match(reply.text, /Dosa Junction 7\b/)
+          assert.match(reply.text, /Spice Kitchen 79\b/)
+        } else {
+          assert.match(reply.text, /₹204\.00/)
+        }
         const picked = await turn('add option 1')
         const cart = picked.pending?.cart
         assert.ok(cart?.eligible && cart.total_paise <= 50000, JSON.stringify(picked))
@@ -143,11 +161,15 @@ test('Recovery preserves stricter chat limits, handles ambiguity, and expires on
       assert.ok(s.total_paise >= suggestions[0].total_paise)
     }
     assert.equal((await turn('option 9')).pending, null)
+    await turn('change my budget to ₹300')
+    const narrowed = (await load(a.userId, a.token)).suggestions
+    assert.ok(narrowed?.length && narrowed.every(s => s.total_paise <= 30000))
+    await turn('raise my budget to ₹900')
     const updated = await turn('try chicken kathi roll instead')
     assert.equal(updated.pending, null)
     const choice = (await load(a.userId, a.token)).suggestions?.[0]
     assert.equal(choice?.quantity, 2)
-    assert.equal(choice?.caps.max_total_inr, 500)
+    assert.equal(choice?.caps.max_total_inr, 300)
     assert.equal(choice?.caps.max_eta_minutes, 45)
     assert.deepEqual(choice?.caps.exclude_allergens, ['peanut'])
     const profile = await (await a.request('profile')).json()
