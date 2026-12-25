@@ -1,6 +1,11 @@
 // Only complete commands can edit a cart. Consent is checked on the original input.
 const quantities: Record<string,string> = {ek:'one',do:'two',teen:'three',chaar:'four',paanch:'five'}
 export function commandFor(text:string) {
+  if (/^(?:please )?(?:can you |could you )?(?:make (?:that|it)|change (?:that|it) to) (?:two|three|four|five|one|\d+)(?: instead| please)?$/.test(text)) {
+    return text.replace(/^.* (one|two|three|four|five|\d+)(?: instead| please)?$/, 'make it $1')
+  }
+  if (/^(?:show me my cart|what is in my cart|review my basket|cart mein kya hai)$/.test(text)) return 'review cart'
+  if (/^(?:where are my orders|track (?:my )?(?:orders|deliveries)|where is my food)$/.test(text)) return 'track order'
   const qty = /^(?:haan,? (?:lekin|par) )?(?:isko )?(ek|do|teen|chaar|paanch|\d+) kar do$/.exec(text)
   if (qty) return 'make it ' + (quantities[qty[1]] ?? qty[1])
   const option = /^option ([123]) (?:add karo|le lo|kar do)$/.exec(text)
@@ -13,7 +18,7 @@ export function commandFor(text:string) {
 }
 
 export function usesHinglish(text:string) {
-  return /\b(?:kuch|mujhe|mera|dikhao|batao|sujhao|karo|kar do|haan|nahi|nahin|chahiye|teekha|tikha|ke andar|bina|moongfali|kahan hai)\b/i.test(text)
+  return /\b(?:kuch|bhi|dusre|alag|mujhe|mera|dikhao|batao|sujhao|karo|kar do|haan|nahi|nahin|chahiye|teekha|tikha|ke andar|bina|moongfali|kahan hai)\b/i.test(text)
 }
 
 const replies = new Map([

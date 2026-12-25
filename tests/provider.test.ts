@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import type { Cart, Preview } from '../src/commerce/schemas.ts'
 import {
+  activeProvider,
   AGENT_TOOL_NAMES,
   estimateCostUsd,
   plan,
@@ -9,6 +10,21 @@ import {
   resetHostedCallsForTest,
   runAgentLoop,
 } from '../src/genie/planner.ts'
+
+test('Hugging Face uses a fixed inference endpoint, requires a call cap and leaves cost unknown', t=>{
+  const previous={...process.env}
+  t.after(()=>{process.env=previous})
+  process.env.GENIE_PROVIDER='huggingface'
+  process.env.GENIE_MODEL='org/test'
+  process.env.GENIE_BASE_URL='https://example.invalid'
+  process.env.HF_TOKEN='test-only'
+  process.env.GENIE_MAX_HOSTED_CALLS='0'
+  assert.throws(()=>activeProvider())
+  process.env.GENIE_MAX_HOSTED_CALLS='4'
+  assert.equal(activeProvider()?.endpoint,'https://router.huggingface.co/v1/chat/completions')
+  assert.equal(activeProvider()?.apiKey,'test-only')
+  assert.equal(estimateCostUsd('huggingface','org/test',100,50),null)
+})
 
 test('offline planner parses inclusive bounds, ratings, negated spice, and benign phrases safely', async () => {
   const events: any[] = []

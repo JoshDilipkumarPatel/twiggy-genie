@@ -2,7 +2,8 @@ import { useEffect, useState } from 'react'
 import { Clock3, Minus, Plus, ShieldCheck, ShoppingBag, Trash2 } from 'lucide-react'
 import { ALLERGEN_LABELS, HIGH_VALUE_THRESHOLD_PAISE } from '../src/policy-constants.ts'
 import { diets } from './account.tsx'
-import { ShareCart } from './groups.tsx'
+import type { Ref } from 'react'
+import { ShareCart, type GroupActions } from './groups.tsx'
 import { amount, label, rupees, type Cart, type Pending, type Profile, type Turn } from './api.ts'
 
 const allergenName = (code: string) => ALLERGEN_LABELS[code] ?? label(code)
@@ -10,15 +11,30 @@ const allergenName = (code: string) => ALLERGEN_LABELS[code] ?? label(code)
 export const count = (cart: Cart) => cart.items.reduce((sum, item) => sum + item.quantity, 0)
 export type Edit = (dishId?: string, quantity?: number) => void
 
+function Deliveries({cart}:{cart:Cart}) {
+  if (!cart.deliveries) return null
+  return <div className="delivery-list">
+    <strong>{cart.deliveries.length} separate deliveries</strong>
+    {cart.deliveries.map(d=><div key={d.restaurant_id}>
+      <div className="spread"><strong>{d.restaurant_name}</strong><strong>{amount(d.total_paise)}</strong></div>
+      <small>{d.eta_minutes} min · Includes {amount(d.fees_paise)} delivery</small>
+    </div>)}
+  </div>
+}
+function kitchen(cart:Cart,id:string) {
+  return cart.deliveries?.find(d=>d.dish_ids.includes(id))?.restaurant_name
+}
+
 function Bill({ cart }: {cart: Cart}) {
   return <div className="bill stack compact">
     <div className="spread small"><span>Subtotal</span>{amount(cart.subtotal_paise)}</div>
-    <div className="spread small"><span>Delivery</span>{amount(cart.fees_paise)}</div>
+    <div className="spread small"><span>{cart.deliveries ? cart.deliveries.length+' deliveries' : 'Delivery'}</span>{amount(cart.fees_paise)}</div>
     <div className="spread total"><strong>Total</strong><strong>{amount(cart.total_paise)}</strong></div>
   </div>
 }
 
-export function Basket({ cart, profile, busy, edit, review, showProfile, refresh }: {
+export function Basket({ cart, profile, busy, edit, review, showProfile, refresh, groupRef }: {
+  groupRef: Ref<GroupActions>
   refresh: () => Promise<void>
   cart: Cart, profile: Profile, busy: boolean, edit: Edit, review: () => void, showProfile: () => void
 }) {
@@ -34,13 +50,14 @@ export function Basket({ cart, profile, busy, edit, review, showProfile, refresh
       <strong>Room for something good</strong>
       <p className="small">Ask Genie for a dish. Your picks and delivery fee will appear here.</p>
     </div> : <>
-      <div className="spread kitchen">
+      {cart.deliveries ? <Deliveries cart={cart}/> : <div className="spread kitchen">
         <strong>{cart.restaurant_name}</strong>
         <span><Clock3 size={16}/> {cart.eta_minutes} min</span>
-      </div>
+      </div>}
       <ul className="items">
         {cart.items.map(item => <li className="stack compact" key={item.dish_id}>
           <div className="spread"><strong>{item.name}</strong><b>{amount(item.line_total_paise)}</b></div>
+          {cart.deliveries && <small>{kitchen(cart,item.dish_id)}</small>}
           <small>{item.jain_friendly ? 'Jain' : diets[item.diet]} · {item.spice_level}
             {' · '}{!item.allergens ? 'Unknown allergens' : item.allergens.length
               ? 'Contains ' + item.allergens.map(allergenName).join(', ') : 'No listed allergens'}</small>
@@ -61,7 +78,7 @@ export function Basket({ cart, profile, busy, edit, review, showProfile, refresh
       {!cart.eligible && <p role="alert" className="error">Check your cart for {cart.issues.map(label).join(', ')}.</p>}
       <button className="primary" disabled={busy || !cart.eligible} onClick={review}>Review cart</button>
     </>}
-    <ShareCart cart={cart} refresh={refresh} busyEditing={busy}/>
+    <ShareCart ref={groupRef} cart={cart} refresh={refresh} busyEditing={busy}/>
     <section className="limits stack compact">
       <div className="spread">
         <strong><ShieldCheck size={18}/> Your limits</strong>
@@ -105,9 +122,9 @@ export function Review({pending, profile, send}: {pending: Pending, profile: Pro
     </div>
     {cancellation && order && <p>{order.restaurant_name} · #{order.order_id.slice(0, 8)} · {amount(order.total_paise)}</p>}
     {!cancellation && cart && <>
-      <div className="spread"><strong>{cart.restaurant_name}</strong><span>{cart.eta_minutes} min estimate</span></div>
+      {cart.deliveries ? <Deliveries cart={cart}/> : <div className="spread"><strong>{cart.restaurant_name}</strong><span>{cart.eta_minutes} min estimate</span></div>}
       {cart.items.map(item => <div className="spread" key={item.dish_id}>
-        <span>{item.quantity} × {item.name}</span>{amount(item.line_total_paise)}
+        <span>{item.quantity} × {item.name}{cart.deliveries && ' · '+kitchen(cart,item.dish_id)}</span>{amount(item.line_total_paise)}
       </div>)}
       <Bill cart={cart}/>
       <small>Deliver to {profile.address}, {profile.city} · Cart revision {cart.cart_version}</small>

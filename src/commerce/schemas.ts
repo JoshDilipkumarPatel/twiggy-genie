@@ -42,6 +42,7 @@ export const inputs = {
     ...constraints,
     dish_id: text.optional().describe('Required except for clear'),
     operation: z.enum(['add', 'set', 'remove', 'swap', 'switch', 'clear']).optional(),
+    allow_split: z.boolean().optional().describe('Keep existing items when adding another restaurant. Each restaurant adds a separate ₹20 delivery.'),
     replace_dish_id: text.optional().describe('For swap only, the existing dish to remove'),
     quantity: z.int().min(1).max(20).optional().describe('Defaults to one, or the old quantity on swap'),
     max_total: money.optional().describe('All-in cart cap in INR, including fees'),
@@ -75,7 +76,12 @@ const restaurant = z.strictObject({
   restaurant_id: text, name: text, city: text, cuisines: z.array(text), rating,
   distance_km: z.number().nonnegative(), eta_minutes: z.int().positive(), dishes: z.array(dish),
 })
+const delivery = z.strictObject({
+  restaurant_id:text, restaurant_name:text, eta_minutes:minutes, dish_ids:z.array(text),
+  fees_paise:z.int().nonnegative(), total_paise:z.int().positive(),
+})
 const cart = z.strictObject({
+  deliveries: z.array(delivery).optional(),
   cart_version: version, restaurant_id: text.nullable(), restaurant_name: text.nullable(),
   items: z.array(dish.extend({ quantity: z.int().positive(), line_total_paise: z.int().positive() })),
   subtotal_paise: z.int().nonnegative(), fees_paise: z.int().nonnegative(),
@@ -107,12 +113,12 @@ export const outputs = {
     cart, confirmation_id: confirmation, expires_at: z.iso.datetime(),
     requires_second_confirmation: z.boolean(), high_value_confirmation_id: confirmation.optional(),
   }),
-  place_order: order,
+  place_order: order.extend({ additional_orders: z.array(order).optional() }),
   track_order: order,
   cancel_order: order,
 }
 
 export type Dish = z.infer<typeof dish>
 export type Cart = z.infer<typeof cart>
-export type Order = z.infer<typeof order>
+export type Order = z.infer<typeof outputs.place_order>
 export type Preview = z.infer<typeof outputs.preview_order>

@@ -19,14 +19,16 @@ function snapshot(ctx: Context, cart: Cart) {
 
 type PreviewRow = {
   cart_version: number, policy_version: number, total_paise: number, expires_at: Date,
-  confirmation_hash: string, high_value_hash: string | null, snapshot_hash: string, order_id: string | null,
+  confirmation_hash: string, high_value_hash: string | null, snapshot_hash: string, ids: string[],
 }
 
 async function lockPreview(ctx: Context, channel: Channel, token: string) {
   const { rows: [row] } = await ctx.db.query<PreviewRow>(`
     SELECT p.cart_version,p.policy_version,p.total_paise,p.expires_at,p.confirmation_hash,
-           p.high_value_hash,p.snapshot_hash,o.order_id FROM previews p LEFT JOIN orders o
-      USING (user_id,confirmation_hash)
+           p.high_value_hash,p.snapshot_hash,
+      ARRAY(SELECT order_id FROM orders o WHERE o.user_id=p.user_id AND o.confirmation_hash=p.confirmation_hash
+            ORDER BY o.restaurant_id COLLATE "C") AS ids
+      FROM previews p
     WHERE p.user_id=$1 AND p.channel=$2 AND p.confirmation_hash=$3 FOR UPDATE OF p`,
   [ctx.profile.user_id, channel, digest(token)])
   if (!row) throw new Fault('INVALID_CONFIRMATION', 409)
@@ -34,7 +36,7 @@ async function lockPreview(ctx: Context, channel: Channel, token: string) {
 }
 
 async function revalidate(ctx: Context, row: PreviewRow) {
-  if (row.order_id || row.cart_version !== ctx.state.cart_version ||
+  if (row.ids.length || row.cart_version !== ctx.state.cart_version ||
       row.policy_version !== ctx.profile.policy_version) throw new Fault('STALE_PREVIEW', 409)
   const cart = await quote(ctx)
   requireEligible(cart)
@@ -86,27 +88,39 @@ export async function place(ctx: Context, channel: Channel, args: z.infer<typeof
     const second = args.high_value_confirmation_id
     if (!second || digest(second) !== row.high_value_hash) throw new Fault('HIGH_VALUE_CONFIRMATION_REQUIRED', 409)
   }
-  // A unique FK pair records consumption. Replays return the original order,
+  // Each preview owns one row per kitchen. Replays return all original orders,
   // even if the cart has changed or the preview subsequently expired.
-  if (row.order_id) return getOrder(db, profile.user_id, row.order_id)
+  async function receipt(ids:string[]) {
+    const orders = []
+    for (const id of ids) orders.push(await getOrder(db, profile.user_id, id))
+    const [first,...rest] = orders
+    return rest.length ? {...first,additional_orders:rest} : first
+  }
+  if (row.ids.length) return receipt(row.ids)
   const cart = await revalidate(ctx, row)
-  // Check expiry after every potentially blocking lock, using the database clock.
-  const { rows: [created] } = await db.query(`
-    WITH instant AS (SELECT clock_timestamp()::timestamptz(3) AS t)
-    INSERT INTO orders(user_id,confirmation_hash,restaurant_id,restaurant_name,address,city,
-      fees_paise,total_paise,eta_minutes,placed_at,next_transition_at)
-    SELECT user_id,confirmation_hash,$3,$4,$5,$6,$7,$8,$9,t,t + $9::int * interval '1 second'
-      FROM previews, instant WHERE user_id=$1 AND confirmation_hash=$2 AND expires_at>clock_timestamp()
-    RETURNING order_id,placed_at`,
-  [profile.user_id, row.confirmation_hash, cart.restaurant_id, cart.restaurant_name,
-    profile.address, profile.city, cart.fees_paise, cart.total_paise, cart.eta_minutes])
-  if (!created) throw new Fault('CONFIRMATION_EXPIRED', 409)
-  await db.query(`INSERT INTO order_items(order_id,dish_id,name,quantity,price_paise)
-    SELECT $1,dish_id,name,quantity,price_paise FROM jsonb_to_recordset($2::jsonb)
-      AS items(dish_id text,name text,quantity integer,price_paise integer)`,
-  [created.order_id, JSON.stringify(cart.items)])
-  await db.query("INSERT INTO order_events(order_id,status,occurred_at) VALUES($1,'PLACED',$2)",
-    [created.order_id, created.placed_at])
+  const ids:string[] = []
+  const deliveries = cart.deliveries ?? [{...cart,dish_ids:cart.items.map(item=>item.dish_id)}]
+  // Every delivery shares one transaction. Any failed insert rolls back all of them.
+  for (const delivery of deliveries) {
+    // Check expiry after every potentially blocking lock, using the database clock.
+    const { rows: [created] } = await db.query(`
+      WITH instant AS (SELECT clock_timestamp()::timestamptz(3) AS t)
+      INSERT INTO orders(user_id,confirmation_hash,restaurant_id,restaurant_name,address,city,
+        fees_paise,total_paise,eta_minutes,placed_at,next_transition_at)
+      SELECT user_id,confirmation_hash,$3,$4,$5,$6,$7,$8,$9,t,t + $9::int * interval '1 second'
+        FROM previews, instant WHERE user_id=$1 AND confirmation_hash=$2 AND expires_at>clock_timestamp()
+      RETURNING order_id,placed_at`,
+    [profile.user_id, row.confirmation_hash, delivery.restaurant_id, delivery.restaurant_name,
+      profile.address, profile.city, delivery.fees_paise, delivery.total_paise, delivery.eta_minutes])
+    if (!created) throw new Fault('CONFIRMATION_EXPIRED', 409)
+    await db.query(`INSERT INTO order_items(order_id,dish_id,name,quantity,price_paise)
+      SELECT $1,dish_id,name,quantity,price_paise FROM jsonb_to_recordset($2::jsonb)
+        AS items(dish_id text,name text,quantity integer,price_paise integer)`,
+    [created.order_id, JSON.stringify(cart.items.filter(item=>delivery.dish_ids.includes(item.dish_id)))])
+    await db.query("INSERT INTO order_events(order_id,status,occurred_at) VALUES($1,'PLACED',$2)",
+      [created.order_id, created.placed_at])
+    ids.push(created.order_id)
+  }
   await reset(ctx)
-  return getOrder(db, profile.user_id, created.order_id)
+  return receipt(ids)
 }

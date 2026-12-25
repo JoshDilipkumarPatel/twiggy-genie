@@ -68,22 +68,34 @@ function buildCart(
 ): Cart {
   const issues = new Set<string>()
   const items = rows.map(row => {
-    if (row.restaurant_id !== rows[0].restaurant_id) throw new Fault('RESTAURANT_CONFLICT')
     const checks = inspect(profile, state, row)
     for (const issue of checks.issues) issues.add(issue)
     const quantity = quantities.get(row.dish_id)!
     return { ...checks.dish, quantity, line_total_paise: row.price_paise * quantity }
   })
   const subtotal = items.reduce((sum, line) => sum + line.line_total_paise, 0)
-  const fees = items.length ? deliveryFee : 0
+  const kitchens = new Map<string, NonNullable<Cart['deliveries']>[number]>()
+  for (const [index, row] of rows.entries()) {
+    const delivery = kitchens.get(row.restaurant_id) ?? {
+      restaurant_id:row.restaurant_id, restaurant_name:row.restaurant_name, dish_ids:[] as string[],
+      fees_paise:deliveryFee, total_paise:deliveryFee, eta_minutes:0,
+    }
+    delivery.dish_ids.push(row.dish_id)
+    delivery.total_paise += items[index].line_total_paise
+    delivery.eta_minutes = Math.max(delivery.eta_minutes,items[index].eta_minutes)
+    kitchens.set(row.restaurant_id,delivery)
+  }
+  const deliveries = [...kitchens.values()].sort((a,b)=>a.restaurant_id < b.restaurant_id ? -1 : a.restaurant_id > b.restaurant_id ? 1 : 0)
+  const fees = deliveries.length * deliveryFee
   const total = subtotal + fees
   if (!items.length) issues.add('EMPTY_CART')
   if (!profile.address.trim()) issues.add('ADDRESS_REQUIRED')
   if (total > budget(profile, state)) issues.add('BUDGET_EXCEEDED')
   return {
     cart_version: state.cart_version,
-    restaurant_id: rows[0]?.restaurant_id ?? null,
-    restaurant_name: rows[0]?.restaurant_name ?? null,
+    restaurant_id: deliveries[0]?.restaurant_id ?? null,
+    restaurant_name: deliveries[0]?.restaurant_name ?? null,
+    ...(deliveries.length > 1 ? {deliveries} : {}),
     items,
     subtotal_paise: subtotal,
     fees_paise: fees,
@@ -136,8 +148,9 @@ async function save(ctx: Context, cart: Cart) {
   if (cart.items.length) {
     await db.query(
       `INSERT INTO cart_items(user_id, restaurant_id, dish_id, quantity)
-       SELECT $1, $2, * FROM unnest($3::text[], $4::int[])`,
-      [user_id, cart.restaurant_id, cart.items.map(i => i.dish_id), cart.items.map(i => i.quantity)]
+       SELECT $1, * FROM unnest($2::text[], $3::text[], $4::int[])`,
+      [user_id, cart.items.map(i => cart.deliveries?.find(d=>d.dish_ids.includes(i.dish_id))?.restaurant_id ?? cart.restaurant_id),
+        cart.items.map(i => i.dish_id), cart.items.map(i => i.quantity)]
     )
   }
   return cart
@@ -201,7 +214,9 @@ export async function editCart(ctx: Context, input: Edit) {
     }
   }
   expectVersion(state, input.expected_cart_version)
+  const previous = new Set(ctx.quantities.keys())
   applyEdit(ctx.quantities, input)
+  if (input.operation === 'switch') await db.query('DELETE FROM group_links WHERE owner_id=$1',[user_id])
   if (input.operation === 'clear') {
     // Clearing a cart releases ephemeral cart-only request caps so MCP clients cannot deadlock;
     // profile diet, profile allergens, and profile budget remain enforced on every subsequent call.
@@ -219,6 +234,9 @@ export async function editCart(ctx: Context, input: Edit) {
     }
   }
   const cart = await quote(ctx)
+  if (!input.allow_split && cart.deliveries?.some(d=>d.dish_ids.every(id=>!previous.has(id)))) {
+    throw new Fault('RESTAURANT_CONFLICT')
+  }
   // Removal is allowed even when more than one line was invalidated by a profile change.
   if (input.operation !== 'remove' && input.operation !== 'clear') requireEligible(cart)
   await save(ctx, cart)

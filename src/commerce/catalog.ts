@@ -204,7 +204,8 @@ export async function discover(
   profile: Profile,
   state: State,
   input: Filters,
-  restaurantId?: string
+  restaurantId?: string,
+  fullMenus = false
 ) {
   if (input.city && city.parse(input.city) !== profile.city) throw new Fault('OUTSIDE_CITY')
   const limits = narrow(state, input, input.max_price, input.max_price_inr)
@@ -283,7 +284,7 @@ export async function discover(
         a.total_paise - b.total_paise ||
         a.dish_id.localeCompare(b.dish_id)
     )
-    if (!restaurantId) hit.dishes = hit.dishes.slice(0, 3)
+    if (!restaurantId && !fullMenus) hit.dishes = hit.dishes.slice(0, 3)
   }
   if (restaurantId) {
     const dishes = hits[0]?.dishes ?? []

@@ -57,6 +57,7 @@ export function estimateCostUsd(
   outputTokens: number | null
 ): number | null {
   if (provider === 'offline' || provider === 'ollama') return 0
+  if (provider === 'huggingface') return null
   if (inputTokens === null || outputTokens === null) return null
   const rate = MODEL_RATES_USD_PER_M[model]
   if (!rate) return null
@@ -112,6 +113,10 @@ export function count(value: string) {
 // Consent is handled separately and always matches the entire original utterance.
 export function hinglish(input: string) {
   return input
+    .replace(/\b(?:from (?:a |an |the )?(?:different|another|other) (?:restaurant|kitchen)|(?:dusre|alag) restaurant se)\b/g, ' ')
+    .replace(/\b(?:actually|also|as well|too|a little|id like|can i have|could i get|else|would|what about|how about|go ahead and|bhi|zara|thoda|mujhko)\b/g, ' ')
+    .replace(/\b(?:a second|another) (?=[a-z])/g, ' ')
+    .replace(/\b(?:add kar do|daal do|add karo)\b/g, 'add')
     .replace(/(?:₹\s*)?(\d+)\s*(?:rupaye|rupees|rs)?\s*(?:ke andar|tak|se kam)\b/g,
       (phrase, n) => (phrase.endsWith('se kam') ? 'less than ' : 'under ') + n)
     .replace(/\b(\d+)\s*(?:min(?:ute)?s?)\s*(?:me|mein)\b/g, 'in $1 minutes')
@@ -304,7 +309,7 @@ const openAiResponseSchema = z.object({
           name: z.string().min(1).max(80),
           arguments: z.string().max(4096),
         }),
-      })).max(8).optional(),
+      })).max(8).nullish(),
     }),
   })).min(1),
   usage: z.object({
@@ -353,7 +358,7 @@ type LlmMessage =
   | { role: 'tool'; tool_call_id: string; name?: string; content: string }
 
 type ProviderConfig = {
-  provider: 'groq' | 'openai' | 'gemini' | 'ollama'
+  provider: 'groq' | 'openai' | 'gemini' | 'ollama' | 'huggingface'
   model: string
   endpoint: string
   apiKey?: string
@@ -367,17 +372,17 @@ export function activeProvider(): ProviderConfig | null {
     if (!model || !/^[A-Za-z0-9_./:-]{1,100}$/.test(model)) throw new Fault('PROVIDER_ERROR')
     return { provider: 'ollama', model, endpoint: 'http://127.0.0.1:11434/api/chat' }
   }
-  if (provider === 'groq' || provider === 'openai' || provider === 'gemini') {
+  if (provider === 'groq' || provider === 'openai' || provider === 'gemini' || provider === 'huggingface') {
     const model = process.env.GENIE_MODEL ?? ''
     if (!model || !/^[A-Za-z0-9_./:-]{1,100}$/.test(model)) throw new Fault('PROVIDER_ERROR')
-    const apiKey = provider === 'groq'
+    const apiKey = provider === 'huggingface' ? process.env.HF_TOKEN : provider === 'groq'
       ? process.env.GROQ_API_KEY
       : provider === 'gemini'
         ? process.env.GEMINI_API_KEY
         : process.env.OPENAI_API_KEY
     const cap = Number(process.env.GENIE_MAX_HOSTED_CALLS ?? 0)
     if (!apiKey || !Number.isInteger(cap) || cap < 1 || cap > 1000) throw new Fault('PROVIDER_ERROR')
-    const endpoint = provider === 'groq'
+    const endpoint = provider === 'huggingface' ? 'https://router.huggingface.co/v1/chat/completions' : provider === 'groq'
       ? 'https://api.groq.com/openai/v1/chat/completions'
       : provider === 'gemini'
         ? 'https://generativelanguage.googleapis.com/v1beta/openai/chat/completions'
@@ -438,8 +443,7 @@ async function callProviderRound(config: ProviderConfig, messages: LlmMessage[])
     body: JSON.stringify({
       model: config.model,
       temperature: 0,
-      max_completion_tokens: 512,
-      parallel_tool_calls: false,
+      ...(config.provider === 'huggingface' ? { max_tokens:512 } : {max_completion_tokens:512, parallel_tool_calls:false}),
       messages,
       tools: AGENT_TOOL_DEFINITIONS,
     }),
@@ -473,6 +477,7 @@ function buildSystemPrompt(profile: ProfileSummary, cart: Cart) {
     : `empty (v${cart.cart_version})`
   return [
     'You are Twiggy Genie, a food ordering assistant for a simulated delivery app.',
+    'Reply in warm, concise English or Romanized Hinglish following the user. Use allow_split=true to keep existing dishes from other restaurants. Each restaurant adds ₹20 delivery. Never switch kitchens by clearing the cart.',
     'Use ONLY the provided MCP tools. Never invent dish IDs, prices, ETAs, or order statuses.',
     'You do NOT have place_order or cancel_order tools; never claim an order is placed.',
     'For discovery/suggestion requests ("suggest", "recommend", "show", "find", "options"), use read-only tools only and DO NOT call add_to_cart or preview_order until the user chooses an item.',

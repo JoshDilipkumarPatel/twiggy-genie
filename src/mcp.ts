@@ -20,13 +20,13 @@ const descriptions: Record<ToolName, string> = {
   get_menu:
     'List matching dishes that pass profile and cart checks. An empty list means no eligible match.',
   add_to_cart:
-    'Edit one kitchen atomically. Use swap with replace_dish_id, switch for a new kitchen, or clear to empty the cart and reset ephemeral cart-level caps. Immutable profile policy always remains enforced.',
+    'Set allow_split=true to keep existing dishes and add a separate ₹20 delivery from another restaurant. Use swap with replace_dish_id, switch to discard the old cart, or clear to empty the cart and reset ephemeral cart-level caps. Immutable profile policy always remains enforced.',
   view_cart:
     'Read cart revision, items, delivery fee, total, estimated minutes and eligibility.',
   preview_order:
     'Get a five-minute quote. Above INR 2000, after separate approval call again with acknowledge_confirmation_id and acknowledge_high_value=true.',
   place_order:
-    'Place only after explicit consent for this quote. Above INR 2000 also send the second high_value_confirmation_id. Reuse the same IDs to resolve a retry.',
+    'Place only after explicit consent for this quote. For split carts, track the returned order and each additional_orders entry separately. Above INR 2000 also send the second high_value_confirmation_id. Reuse the same IDs to resolve a retry.',
   track_order: 'Return the current status and timeline for one of your simulated orders.',
   cancel_order: 'After explicit approval, cancel your order only while placed or accepted.',
 }
@@ -89,8 +89,8 @@ function errorPayload(code: string): { code: string; recovery: string; details?:
     case 'RESTAURANT_CONFLICT':
       return {
         code,
-        recovery: 'A cart can contain dishes from only one restaurant at a time. Call add_to_cart with operation: "switch" to replace the cart with this restaurant, or operation: "clear" first.',
-        details: { constraint: 'single_restaurant', suggested_operation: 'switch' },
+        recovery: 'To keep both restaurants, call add_to_cart with allow_split=true and show the separate delivery fee at review.',
+        details: { constraint: 'split_delivery' },
       }
     case 'OUTSIDE_CITY':
       return {

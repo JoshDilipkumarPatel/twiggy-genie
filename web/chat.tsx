@@ -50,9 +50,10 @@ function Reply({ text, trace }: {text: string, trace: Trace[]}) {
 }
 
 export function Chat({state, busy, streaming, send, children, error, clearError}: {
-  state: ChatState, busy: boolean, streaming: Streaming | null, send: (input: Turn) => void,
+  state: ChatState, busy: boolean, streaming: Streaming | null, send: (input: Turn) => Promise<string|undefined>,
   children: ReactNode, error: string, clearError: () => void
 }) {
+  const [voiceActive,setVoiceActive] = useState(false)
   const [draft, setDraft] = useState('')
   const log = useRef<HTMLDivElement>(null)
   const field = useRef<HTMLTextAreaElement>(null)
@@ -63,7 +64,7 @@ export function Chat({state, busy, streaming, send, children, error, clearError}
   }, [state, streaming, empty])
   function submit() {
     const text = draft.trim()
-    if (!text || busy) return
+    if (!text || busy || voiceActive) return
     setDraft('')
     send({text, pending_id: state.pending?.id})
   }
@@ -93,7 +94,7 @@ export function Chat({state, busy, streaming, send, children, error, clearError}
       <p>{error}</p><button className="link" onClick={clearError}>Dismiss</button>
     </div>}
     <form className="composer" onSubmit={event => { event.preventDefault(); submit() }}>
-      <textarea rows={2} value={draft} placeholder="Message Genie…" aria-label="Message Genie" maxLength={500}
+      <textarea readOnly={voiceActive} rows={2} value={draft} placeholder="Message Genie…" aria-label="Message Genie" maxLength={500}
         onChange={event => setDraft(event.target.value.replace(/[\r\n]+/g, ' '))}
         onKeyDown={event => {
           if (event.key === 'Enter' && !event.nativeEvent.isComposing) {
@@ -101,12 +102,12 @@ export function Chat({state, busy, streaming, send, children, error, clearError}
             submit()
           }
         }}/>
-      <Voice busy={busy} reply={state.messages.findLast(m => m.role === 'assistant')?.text}
+      <Voice busy={busy} pending={state.pending} send={send} hasDraft={!!draft} onActive={setVoiceActive} reply={state.messages.findLast(m => m.role === 'assistant')?.text}
         onDraft={words => {
           setDraft(draft => (draft + ' ' + words).trim().replace(/[\r\n]+/g, ' ').slice(0, 500))
           field.current?.focus()
         }}/>
-      <button aria-label="Send message" className="primary" disabled={busy || !draft.trim()}><ArrowUp/></button>
+      <button aria-label="Send message" className="primary" disabled={busy || voiceActive || !draft.trim()}><ArrowUp/></button>
     </form>
     <small className="footer">Simulated orders only · No payment or delivery</small>
   </main>

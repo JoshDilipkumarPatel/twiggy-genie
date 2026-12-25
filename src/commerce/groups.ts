@@ -6,6 +6,7 @@ import { Fault } from '../errors.ts'
 import { digest, editCart, expectVersion, lockCart, quote, requireEligible } from './cart.ts'
 import { discover, narrow, type Profile } from './catalog.ts'
 import { outputs } from './schemas.ts'
+import { DELIVERY_FEE_PAISE } from '../policy-constants.ts'
 import { limit } from '../web-auth.ts'
 
 const version = z.int().nonnegative()
@@ -57,17 +58,24 @@ export function groups() {
       const policy = {diet:member.diet,exclude_allergens:member.allergens,max_total:member.budget_paise/100}
       const state = {...ctx.state,...narrow(ctx.state,policy,policy.max_total)}
       const cart = 'dish_id' in input
-        ? await editCart(ctx,{...policy,operation:'add',dish_id:input.dish_id as string,
+        ? await editCart(ctx,{...policy,allow_split:true,operation:'add',dish_id:input.dish_id as string,
             quantity:1,expected_cart_version:(input as z.infer<typeof addition>).cart_version})
         : await quote({...ctx,state})
-      if (cart.restaurant_id !== group.restaurant_id) throw inactive()
+      if (!cart.restaurant_id) throw inactive()
       if (!cart.eligible) throw new Fault('GROUP_LIMITS',409)
-      const menu = outputs.get_menu.parse(await discover(db,ctx.profile,state,{limit:25},group.restaurant_id))
-      const choices = menu.dishes.filter(d=>d.price_paise + cart.total_paise <= Math.round(cart.max_total*100)
-        && (ctx.quantities.get(d.dish_id) ?? 0) < 20)
-      return {restaurant:menu.name,version:cart.cart_version,total:cart.total_paise,
-        lines:cart.items.map(d=>({name:d.name,quantity:d.quantity})),
-        choices:choices.map(d=>({id:d.dish_id,name:d.name,price:d.price_paise,allergens:d.allergens}))}
+      const results = outputs.search_restaurants.parse(await discover(db,ctx.profile,state,{limit:25},undefined,true))
+      const existing = new Set(cart.deliveries?.map(d=>d.restaurant_id) ?? [cart.restaurant_id])
+      const choices = results.restaurants.flatMap(r=>{
+        const fee = existing.has(r.restaurant_id) ? 0 : DELIVERY_FEE_PAISE
+        return r.dishes.filter(d=>d.price_paise + fee + cart.total_paise <= Math.round(cart.max_total*100)
+          && (ctx.quantities.get(d.dish_id) ?? 0) < 20)
+          .map(d=>({id:d.dish_id,name:d.name,price:d.price_paise,allergens:d.allergens,
+            restaurant:r.name,fee,eta:d.eta_minutes}))
+      }).sort((a,b)=>a.fee-b.fee)
+      return {restaurant:cart.restaurant_name,version:cart.cart_version,total:cart.total_paise,
+        lines:cart.items.map(d=>({name:d.name,quantity:d.quantity,
+          restaurant:cart.deliveries?.find(k=>k.dish_ids.includes(d.dish_id))?.restaurant_name ?? cart.restaurant_name})),
+        choices}
     })
     res.json(shared)
   })

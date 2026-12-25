@@ -59,5 +59,11 @@
 - Added Romanized Hindi conversation templates. The remote Chrome test caught a trailing “order kar do” being treated as part of the restaurant name. A parser fix and regression test now cover the full request.
 - Verified eight MCP tools and a complete simulated lifecycle over temporary HTTPS, including wall-clock expiration. A stable deployment, physical microphone check and independent human review remain open.
 
+## Separate deliveries and voice chat
+
+- Added per-restaurant fees, ETAs and order IDs under a single atomic approval. A test with an out-of-city dish failed as expected. The Bengaluru walkthrough now uses Royal Darbar 61 and Chaat Hub 1.
+- Added a guest restaurant selector, English follow-ups and an optional Hugging Face tool provider. Live provider performance is unmeasured.
+- Added dictation and hands-free chat with a live meter, spoken replies and review-specific approval phrases. Chrome checks use a simulated microphone and synthetic recognition events.
+
 ## AI Assistance Disclosure
 AI coding assistants were used during architecture drafting, implementation, code review, and automated test generation. All architectural decisions, safety invariants, catalog audits, and final verification outputs were reviewed and verified by running local typecheck, build, unit/official integration tests, proxy checks, 40-intent evaluation, and Playwright browser tests directly against PostgreSQL.

@@ -153,6 +153,28 @@ test('real MCP client: official IDs, policy denials, preview and safe retry',asy
  }finally{await a.close();await b.close()}
 })
 
+test('MCP split delivery binds both orders to the same high-value quote and replays exactly once',async()=>{
+ const a=await connect({budget:2500})
+ try{
+  await a.call('add_to_cart',{dish_id:'D0001',quantity:5})
+  const stale=await a.call('preview_order')
+  await a.call('add_to_cart',{dish_id:'D1504',quantity:2,allow_split:true})
+  await a.reject('place_order',{confirmation_id:stale.confirmation_id},'STALE_PREVIEW')
+  const first=await a.call('preview_order')
+  assert.equal(first.cart.total_paise,204100)
+  assert.ok(first.cart.deliveries!.every(d=>d.total_paise<=200000))
+  const confirmation_id=first.confirmation_id
+  await a.reject('place_order',{confirmation_id},'HIGH_VALUE_CONFIRMATION_REQUIRED')
+  const ack=await a.call('preview_order',{acknowledge_confirmation_id:confirmation_id,acknowledge_high_value:true})
+  const args={confirmation_id,high_value_confirmation_id:ack.high_value_confirmation_id}
+  const [one,two]=await Promise.all([a.call('place_order',args),a.call('place_order',args)])
+  assert.deepEqual(one,two)
+  assert.equal(one.additional_orders?.length,1)
+  assert.equal(one.total_paise+one.additional_orders![0].total_paise,first.cart.total_paise)
+  assert.notEqual(one.order_id,one.additional_orders![0].order_id)
+ }finally{await a.close()}
+})
+
 test('official high value cart enforces two-step tokens, and a lower cap cannot be bypassed',async()=>{
  const a=await connect({budget:3000}), b=await connect({budget:400})
  try{

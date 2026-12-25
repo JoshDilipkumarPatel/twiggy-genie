@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import { Assistants } from './assistants.tsx'
-import { JoinCart } from './groups.tsx'
+import { JoinCart, type GroupActions } from './groups.tsx'
 import { Plug, History, MapPin, MessageCircle, ShoppingBag, UserRound } from 'lucide-react'
 import { Access, Brand, EditProfile } from './account.tsx'
 import {
@@ -48,6 +48,8 @@ function Workspace({
 
   const { orders, connection } = useOrders(exit, state.order)
 
+  const groupRef = useRef<GroupActions>(null)
+  const [groupMessage,setGroupMessage] = useState('')
   const revision = useRef(0)
   const refresh = useCallback(async () => {
     const request = ++revision.current
@@ -66,9 +68,18 @@ function Workspace({
     void refresh().catch(fail)
   }, [])
 
-  async function send(turn: Turn) {
+  async function send(turn: Turn):Promise<string | undefined> {
     if (busy) return
     revision.current++
+    setGroupMessage('')
+    if ('text' in turn && /^(?:(?:please|can you|could you) )?(?:(?:create|make|start|generate|open) (?:a |the |my )?group (?:order|link|order link)|group (?:order )?link (?:banao|bana do))[.!?]?$/i.test(turn.text.trim())) {
+      setBusy(true)
+      try {
+        const notice=await groupRef.current?.create()
+        setGroupMessage(notice ?? '')
+        return notice
+      } finally { setBusy(false) }
+    }
     setBusy(true)
     setError('')
     setStreaming({
@@ -88,6 +99,7 @@ function Workspace({
       setState(next)
       setStreaming(null)
       setCart(await api<Cart>('cart'))
+      return next.messages.at(-1)?.text
     } catch (cause) {
       fail(cause)
       await refresh().catch(() => {})
@@ -189,12 +201,10 @@ function Workspace({
     )
   }
 
-  const liveChatOrder = state.order
-    ? (orders.find(o => o.order_id === state.order?.order_id) ?? state.order)
-    : null
-  const terminalOrder = liveChatOrder && ['DELIVERED', 'CANCELLED'].includes(liveChatOrder.status)
+  const receipt = state.order ? [state.order, ...state.order.additional_orders ?? []] : []
   const newFlowStarted = cart.items.length > 0 || Boolean(state.pending) || Boolean(streaming)
-  const showChatTimeline = Boolean(liveChatOrder && !(terminalOrder && newFlowStarted))
+  const liveOrders = receipt.map(item=>orders.find(o=>o.order_id===item.order_id) ?? item)
+    .filter(item=>!newFlowStarted || !['DELIVERED','CANCELLED'].includes(item.status))
 
   return (
     <div className="app-shell">
@@ -281,7 +291,7 @@ function Workspace({
             state={state}
             busy={busy}
             streaming={streaming}
-            send={turn => void send(turn)}
+            send={send}
             error={error}
             clearError={() => setError('')}
           >
@@ -293,19 +303,21 @@ function Workspace({
                 send={turn => void send(turn)}
               />
             )}
-            {showChatTimeline && liveChatOrder && (
+            {groupMessage && <p role="status" className="limits">{groupMessage}</p>}
+            {liveOrders.map(liveChatOrder=>(
               <Timeline
-                order={liveChatOrder}
+                key={liveChatOrder.order_id} order={liveChatOrder}
                 cancel={() => void send({ text: 'cancel order ' + liveChatOrder.order_id })}
                 busy={busy}
               />
-            )}
+            ))}
           </Chat>
         )}
       </section>
 
       <div className={'basket-wrap' + (mobileCart ? ' open' : '')}>
         <Basket
+          groupRef={groupRef}
           cart={cart}
           refresh={refresh}
           profile={profile}

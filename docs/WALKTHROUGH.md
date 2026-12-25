@@ -10,6 +10,12 @@ All orders are simulated. Use fictional accounts. Start with the official datase
 4. With a fresh ₹3,000 account, say “Mujhe ek Mysore Masala Dosa from Chaat Hub 1 order kar do”. Open **Start group order**, create a link and open it in another signed-in browser profile in Bengaluru with the same budget. Add one dosa. Watch the host cart update and the earlier review disappear. Ask the host to make it six. The ₹2,078 total requires two separate approvals. Guests never receive checkout credentials.
 5. Connect an MCP client with a fresh evaluation token as described in the README. Use the remote verification scripts only on a demo deployment. They register synthetic identities and create simulated orders.
 
+## Show voice and separate deliveries
+
+With a fresh vegetarian Bengaluru profile and a ₹1,000 budget, tap the waveform and say “Could I get Pav Bhaji from Royal Darbar 61?” Wait for Genie to finish speaking. Ask “Can you also add Mysore Masala Dosa from Chaat Hub 1?” Check the two ETAs, delivery fees and combined total. “Create a group link” opens a private copy dialog and ends listening. A guest can choose a different restaurant and add an eligible item. The previous review will expire after an edit.
+
+Restart voice chat and ask “Press order” to review. Say “Yes, place order” to approve the displayed total. For a high-value order, wait for the second review and say “Yes, confirm again”. Each restaurant has an independent timeline and cancel action. The separate microphone icon only fills a draft.
+
 ## Why confirmation lives in code
 
 A model can misinterpret a user or repeat a tool call. The commerce service binds a random preview secret to the user, channel, cart and policy versions, address and exact quote. It stores the digest, rechecks the state under database locks and enforces a five-minute expiry. Repeated placement of an already consumed preview returns the existing order. Totals above ₹2,000 require a second acknowledgement. Genie keeps the secret away from the model and checks an explicit affirmative against the active review. External MCP hosts must collect human consent themselves.

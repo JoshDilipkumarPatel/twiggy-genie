@@ -51,11 +51,15 @@ flowchart LR
   - **Ephemeral cart-level request caps** (`carts.max_total_paise`, `max_eta_minutes`, `diet`, `exclude_allergens`) narrow a working cart during a flow (e.g., `"under ₹300"`), persist across `add`/`swap` edits on that cart, and are cleared on `add_to_cart({ operation: 'clear' })`, first-party cart reset, or committed order. Quantity edits preserve all limits and roll back if the new total is too high.
 - **Discovery & Search:** SQL filters by `city`, `is_open`, `available`, and coarse price cap; in-memory `discover()` applies tokenized matching (all tokens matching dish+cuisine metadata OR all tokens matching `restaurant_name`, preventing cross-field false positives like matching a dish word against an unrelated restaurant name), computes `ETA = prep_time_minutes + ceil(Haversine_km * 60 / 24)`, and ranks deterministically by ETA, rating, all-in total, and `dish_id`.
 
+### Separate deliveries
+
+Migration 010 preserves cart ownership and the dish-to-restaurant foreign key. For multiple kitchens, the primary restaurant fields identify the first delivery in ID order and `deliveries` maps each kitchen to its dish IDs. Each delivery has its own maximum item ETA and a ₹20 fee. All fees count against the combined budget and high-value threshold. The service revalidates the quote under locks before inserting the order, items and initial event for each kitchen in one transaction. Any failed check rolls back the entire checkout. Each resulting ID has its own simulator and cancellation window.
+
 ## 6. MCP Contract (`/mcp` and `/api/eval/token`)
 - `POST /api/eval/token`: Creates a fresh isolated `eval` user (`budget` defaults to `500`, `allergens` defaults to `[]` if omitted to match official intent profiles) and returns `{ token }` usable as `Authorization: Bearer <token>` at `/mcp` (1-hour TTL, no web member access).
 - Members can mint an external `assistant` grant at `POST /api/assistants/token`. Its parent web session must still be live for the same owner. Logout cascades revocation. `POST /api/assistants/disconnect` revokes all assistant grants for that member. Web cookies and assistant tokens cannot substitute for each other.
 - Exact 8 tools: `search_restaurants` (supports `veg: boolean` fail-closed and `'vegetarian'`/`'non-veg'` aliases), `get_menu`, `add_to_cart`, `view_cart`, `preview_order`, `place_order`, `track_order`, `cancel_order`.
-- Structured MCP error payloads return `{ code, recovery, details? }` with actionable guidance (e.g., suggesting `operation: "switch"` on `RESTAURANT_CONFLICT`) without leaking tokens or PII.
+- Structured MCP error payloads return `{ code, recovery, details? }` with actionable guidance (e.g., suggesting `allow_split: true` on `RESTAURANT_CONFLICT`) without leaking tokens or PII.
 
 ## 7. Checkout State Machine & Consent
 ```mermaid
@@ -76,7 +80,7 @@ stateDiagram-v2
   Placed --> Cancelled
   Accepted --> Cancelled
 ```
-- Previews bind `(user_id, channel, cart_version, policy_version, snapshot_hash, total_paise, expires_at)`. `place_order` revalidates under row locks using the DB clock, consumes the preview once via `UNIQUE (user_id, confirmation_hash)`, and returns the original order idempotently on retries.
+- Previews bind `(user_id, channel, cart_version, policy_version, snapshot_hash, total_paise, expires_at)`. `place_order` revalidates under row locks using the DB clock, inserts one order per kitchen via `UNIQUE (user_id, confirmation_hash, restaurant_id)`, and returns all original order IDs on retries.
 - Above ₹2,000 (`HIGH_VALUE_THRESHOLD_PAISE`), Genie requires two distinct authenticated user confirmation events (`kind: 'place'` -> `kind: 'second'`); external MCP clients must call `preview_order` with `acknowledge_confirmation_id` and `acknowledge_high_value: true` to obtain a distinct `high_value_confirmation_id`.
 - Order simulation advances due orders via `FOR UPDATE SKIP LOCKED` with monotonic `UNIQUE (order_id, status)` events, pushes immediately over an in-process event bus to `/api/orders/events` SSE clients (with 15s heartbeat events and immediate close on session revocation), and catches up lazily if delayed.
 
@@ -107,7 +111,11 @@ Romanized Hindi commands use anchored patterns for quantity, selection and track
 
 The signed-in host creates a 30-minute link for a nonempty eligible cart. A random 256-bit invite travels in a URL fragment. The browser sends it in the body of same-origin requests to `/api/group/view` and `/api/group/add`. PostgreSQL stores its digest. Same-city signed-in guests can see item names, quantities, total and menu choices. Neither addresses nor confirmation IDs are returned. Group actions are web-only and preserve the eight-tool MCP contract.
 
-The service locks both profiles in a stable order, locks the host cart and revalidates the invite. A contribution uses the host cart version and the commerce engine. The stricter total cap and diet and combined allergen exclusions apply to the whole cart at contribution time. Those restrictions persist after revocation until reset. Guest profile changes after contribution do not retroactively update the host cart. Each edit invalidates earlier reviews. Only the owner can check out. New links replace older links. Reset, restaurant change and checkout revoke access. Active group views poll every four seconds in visible tabs.
+The service locks both profiles in a stable order, locks the host cart and revalidates the invite. A contribution uses the host cart version and the commerce engine. The stricter total cap and diet and combined allergen exclusions apply to the whole cart at contribution time. Those restrictions persist after revocation until reset. Guest profile changes after contribution do not retroactively update the host cart. Each edit invalidates earlier reviews. Only the owner can check out. New links replace older links. Reset, explicit kitchen replacement and checkout revoke access. Adding a new restaurant keeps the group active. Active group views poll every four seconds in visible tabs.
+
+### Voice and group actions
+
+The voice panel uses browser speech recognition, a local Web Audio analyser and speech synthesis. Partial transcripts never call commerce tools. Dictation populates a draft. Voice chat sends final transcripts, stops recognition while speaking and checks the current pending ID and action-specific approval phrase. The same server consent checks apply to voice and typed orders. The signed-in workspace handles the group-link command directly. Its URL stays in the share dialog and never enters conversation history or provider messages.
 
 ## 9. Deployment & Operational Boundaries
 - If the browser receives no initial SSE snapshot in 3.5 seconds, loses the stream, or sees 22 seconds of silence, it polls orders every five seconds. An incoming snapshot restores push mode. History lengths prevent an older response from rolling back the timeline.

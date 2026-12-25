@@ -1,0 +1,20 @@
+.composer { flex-wrap: wrap; }
+.composer .call-voice { color: var(--brand-dark); background: #fceddf; border-radius: 50%; }
+.voice-panel { order: -1; flex: 0 0 100%; min-width: 0; padding: 4px 6px 12px; border-bottom: 1px solid var(--line); }
+.voice-heading, .voice-heading strong, .voice-end { display: flex; align-items: center; gap: 8px; }
+.voice-heading { justify-content: space-between; font-size: 14px; color: var(--brand-dark); }
+.voice-heading span { width: 8px; height: 8px; border-radius: 50%; background: currentColor; box-shadow: 0 0 0 4px #c44b2719; }
+.voice-end { padding: 6px 11px; border-radius: 18px; background: #f8e5dc; color: #903818; font-size: 13px; }
+.voice-panel p { overflow-wrap: anywhere; font-size: 14px; line-height: 20px; max-height: 60px; overflow: auto; }
+.voice-panel small { display: block; font-size: 12px; margin-top: 4px; color: var(--muted); }
+.voice-wave { display: flex; align-items: center; justify-content: space-between; height: 38px; gap: 1px; color: var(--brand); }
+.voice-wave i { height: 3px; width: 4px; background: currentColor; border-radius: 6px; transition: height 75ms linear; }
+.speaking .voice-heading, .voice-wave.talking { color: var(--green); }
+@media (prefers-reduced-motion: no-preference) {
+  .voice-wave.talking i { animation: spoken .63s alternate infinite ease-in-out; }
+  @keyframes spoken { to { height: 26px; } }
+}
+@media (prefers-reduced-motion: reduce) { .voice-wave i { height: 4px !important; } }
+.delivery-list { display: grid; gap: 8px; padding: 12px; background: #f5f1e7; border-radius: 12px; font-size: 14px; }
+.delivery-list > div { padding-top: 8px; border-top: 1px solid var(--line); }
+@media (max-width:540px) { .voice-panel { padding: 6px 4px; } .voice-wave { height: 30px; } }

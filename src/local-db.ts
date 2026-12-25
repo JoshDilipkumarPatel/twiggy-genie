@@ -5,7 +5,7 @@ import { catalogOrigin } from './data/config.ts'
 
 const testing = process.env.NODE_ENV === 'test'
 const demo = process.env.TWIGGY_DEMO_DB === '1' && !testing && catalogOrigin === 'official'
-const demoName = process.env.TWIGGY_RELEASE_DEMO === '1' ? 'twiggy-genie-release-demo' : 'twiggy-genie-demo-official-v1'
+const demoName = process.env.TWIGGY_RELEASE_DEMO === '1' ? 'twiggy-genie-release-demo-v2' : 'twiggy-genie-demo-official-v1'
 const name = demo ? demoName : catalogOrigin === 'official' ? (testing ? 'twiggy-genie-test-official-v1' : 'twiggy-genie-dev-official-v1') : 'twiggy-genie-test-v1'
 const label = 'twiggy.genie.local'
 const passwordFile = '/var/lib/postgresql/data/twiggy-app'
