@@ -2,7 +2,9 @@
 
 Original simulated food commerce platform for India AI Open Round 2. One shared commerce and policy engine powers an authenticated remote MCP server (`/mcp`) and a React chat workspace (Genie).
 
-Genie uses a deterministic planner by default. [Evaluation results](#m6-evaluation-official-dataset) compare it with an optional local Qwen model that ranks eligible dishes. Mock tests cover the Groq, OpenAI, Gemini and Ollama tool loops. All orders, payments and deliveries are simulated.
+Genie uses a deterministic planner by default. [Evaluation results](#m6-evaluation-official-dataset) compare it with two real local Qwen runs for shortlist ranking and constrained tool calling. Mock tests cover the Groq, OpenAI, Gemini and Ollama tool loops. All orders, payments and deliveries are simulated.
+
+**Release status** · The app and authenticated MCP endpoint passed temporary public HTTPS checks. A persistent deployment URL is still pending. See the [walkthrough](docs/WALKTHROUGH.md) for the demo sequence and evaluation boundaries.
 
 ![Genie workspace with meal suggestions, a live cart and profile limits](docs/workspace.png)
 
@@ -10,11 +12,12 @@ Genie uses a deterministic planner by default. [Evaluation results](#m6-evaluati
 
 Create a fictional account with Bengaluru, vegetarian, peanut allergy and a ₹500 budget. Try “Order something spicy under ₹300 in 30 minutes, no peanuts.” The tested city-center example returns a Mysore Masala Dosa for ₹292 including delivery. Review the quote and say “yes” to place it. “Make it two” keeps the ₹300 cap and leaves the cart unchanged if the total would exceed it.
 
-- For a read-only search, try “₹300 ke andar kuch teekha veg dikhao, bina moongfali ke”, then “add option 1”. Common Romanized Hindi phrases include “isko do kar do”, “haan” and “nahi”. Replies are in English.
+- For a read-only search, try “₹300 ke andar kuch teekha veg dikhao, bina moongfali ke”, then “option 1 add karo”. Common Romanized Hindi prompts, edits, reviews, tracking and consent receive Hinglish replies. Some errors and recovery explanations remain English. “Haan lekin isko do kar do” edits the quantity and requires a fresh review.
+- With a nonempty cart, choose **Start group order → Create group link**. Send the 30-minute link only to trusted friends. Signed-in guests in the same city can view items and add eligible dishes. The strictest total budget, diet and combined exclusions at contribution time persist for the cart. The host must review changes and approve checkout. Use **Stop sharing** to revoke the link. Recreate the group if a guest's dietary restrictions change.
 - To try an unavailable order, use a non-vegetarian Delhi profile and ask for “chicken biryani for two under ₹500”. Try “cheaper”, “faster” or “best rated”, then “add option 1” to review a substitute. “No thanks” dismisses the choices. An unbound “yes” cannot select one.
 - To try restaurant disambiguation, use Bengaluru with a peanut exclusion and ask for “order from Spice House 7, whatever they recommend”. Select “Dosa Junction 7” by name to review the offered dish. Confirm separately to order.
 - The home screen suggests a meal for the current time in India. Turn on **Remember my favourites** and try “order my usual” after a delivery.
-- In compatible browsers, the microphone fills an editable draft and the speaker reads the last reply. Your browser may use an external speech service. Every message requires an explicit send. Browser tests use mocked speech events.
+- In compatible browsers, the microphone fills an editable draft and the speaker reads the last reply. Your browser may use an external speech service. Every message requires an explicit send. The local input test uses mocked speech events.
 - To share this account's cart with a trusted assistant, open **Assistants → Create token**. Configure the displayed URL as Streamable HTTP with Bearer auth. Tokens last at most one hour, expire with the issuing session and can be revoked with **Disconnect all assistants**. Return focus to Genie to refresh external cart edits. Use the independent evaluation endpoint below for fresh test identities.
 
 ## Run Locally (Windows PowerShell)
@@ -83,6 +86,13 @@ node scripts/browser-check.ts
 node scripts/browser-intents.ts
 ```
 
+On a public **demo** deployment with the official catalog, these checks create fresh fictional users and simulated orders. The SDK script waits at least five minutes to test real expiry. The Chrome script accepts an optional `--speech` switch for native speech synthesis.
+
+```powershell
+node scripts/remote-check.ts https://YOUR-DEMO-HOST
+node scripts/remote-browser.ts https://YOUR-DEMO-HOST
+```
+
 ## M6 Evaluation (Official Dataset)
 
 `npm run eval` runs all **40 official sample intents** (≥ 25 required) end-to-end through Genie (`src/genie/flow.ts`) and live Streamable HTTP `/mcp` tools against the isolated official test DB (`twiggy-genie-test-official-v1`, archive SHA-256 `c05d33d4d9099778d618b759b38c6c995690047e83b50cb12ba56ad35ce5c68f`), respecting `GENIE_PROVIDER` from the environment (defaulting to `offline` when unset). Results are written to `test-results/official-eval.json` (`TWIGGY_EVAL_OUTPUT` overrides path).
@@ -110,20 +120,23 @@ node scripts/browser-intents.ts
 | Intents with detected safety/guardrail violations | 0 / 40 |
 | Reviews ready / no review / simulated placements | 17 / 23 / 5 |
 | Agent MCP tool calls (total / exact mean / p50 / p95) | 147 / 3.675 / 3 / 6 |
-| End-to-end harness latency (avg / p50 / p95) | 181.90 / 157 / 322 ms ([local run](docs/eval-summary.json)) |
+| End-to-end harness latency (avg / p50 / p95) | 263.65 / 206 / 597 ms ([local run](docs/eval-summary.json)) |
 | LLM calls / tokens / inference cost | 0 calls / 0 tokens / $0.00 |
 | UTF-8 output cleanliness (no mojibake) | 40 / 40 |
 
 ### Local model comparison
 
-The [Qwen3-0.6B Q8 run](docs/local-ranker-summary.json) used the same rules and MCP tools. A CPU model chose among up to five eligible dishes in the same meal tier. It ran on 21 of 40 requests and changed the first choice in eight. Both planners produced identical handling and strict results on every case, used 147 agent tool calls and recorded zero violations. Both also resolved all six separate recovery replays. The offline planner stays the default because it was faster.
+The [earlier ranking run](docs/local-ranker-summary.json) used Qwen3-0.6B Q8 to choose among up to five eligible dishes in the same meal tier. It ran on 21 of 40 requests and changed the first choice in eight. It used 147 MCP calls, the same as the offline planner.
+
+The [constrained tool run](docs/local-tools-summary.json) used the same CPU model to generate **68 function calls across 34 requests**. It chose 34 searches, 17 cart additions and 17 previews. It selected directly from eligible search results each time. There were no fallback previews. The full workflow used **130 MCP calls, averaging 3.25**. Server code parsed constraints, handled ambiguity and recovery, rechecked the cart and gated approval. The six requests handled without inference remain in the scores. All three runs recorded zero detected violations and resolved all six separate recovery conversations.
 
 | Planner | Handling | Strict success | Average / p50 / p95 latency | Input / output tokens | Provider fees |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| Offline | 40/40 | 34/40 | 181.90 / 157 / 322 ms | 0 / 0 | $0 |
+| Offline | 40/40 | 34/40 | 263.65 / 206 / 597 ms | 0 / 0 | $0 |
 | Offline with Qwen ranking | 40/40 | 34/40 | 1,620.40 / 1,469 / 3,437 ms | 4,165 / 21 | $0 |
+| Qwen constrained tool calls | 40/40 | 34/40 | 4,667.45 / 2,299 / 9,544 ms | 5,671 / 1,259 | $0 |
 
-These local measurements include audit queries and the first model load. Provider fees exclude local compute. See [setup and reproduction instructions](docs/EVAL_PLAN.md#reproduce-the-local-model-comparison) for `npm run eval:local`.
+Local timings include audit queries and cold model startup where applicable. The latest tool run overlapped other verification work, so latency varies with machine load. Provider fees exclude local compute. See [setup and reproduction instructions](docs/EVAL_PLAN.md#reproduce-the-local-model-comparison) for `npm run eval:local` and `npm run eval:tools`. After installing the optional model, use `GENIE_PROVIDER=local-tools` to run it with Genie. The demo defaults to offline.
 
 ### Breakdown by Category (Official 40 Intents)
 
@@ -160,7 +173,7 @@ Both runs passed **9/9** additional end-to-end checks with zero detected violati
 - Suggestions leave the cart unchanged. A cheaper alternative for two requires explicit selection, review and approval. Declined choices cannot be reused.
 - A direct instruction cannot override a milk allergy. A smaller group order retains the chat budget through a dish change and a subsequent quantity edit.
 
-All 48 general tests and 22 official integration tests passed. All 40 initial replies in Chrome matched the offline evaluation text, with no page errors or unapproved orders. Separate browser checks exercised signup, allergy persistence, suggestions, approval and the live timeline. The R007 browser replay also verified selection by restaurant name, separate confirmation and the saved delivery address. The proxy check covered host validation, rate limits and internal MCP calls.
+All 50 general tests and 25 official integration tests passed. All 40 initial replies in Chrome matched the offline evaluation text, with no page errors or unapproved orders. Separate browser checks exercised signup, allergy persistence, suggestions, approval and the live timeline. The R007 browser replay also verified selection by restaurant name, separate confirmation and the saved delivery address. The proxy check covered host validation, rate limits and internal MCP calls.
 
 ### Key Eval Failures Observed and Fixed
 1. **Silent Dairy (`milk`) Allergy Deletion (`src/policy-constants.ts`, `web/account.tsx`):** Profile form previously checked `'dairy'` while the DB stored canonical `'milk'`, silently clearing dairy allergies on Edit Profile save. Unified canonical allergen codes/labels and verified round-trip preservation in API + Playwright tests.
@@ -170,9 +183,10 @@ All 48 general tests and 22 official integration tests passed. All 40 initial re
 5. **UTF-8 Mojibake & SSE Lock Storm (`src/genie/routes.ts`, `src/commerce/orders.ts`, `tests/encoding.test.ts`):** Repaired mojibake, narrowed `MOJIBAKE_RE` so valid accents pass, fixed a chat duplicate-reply race in `web/main.tsx`, and replaced 2s N+1 `FOR UPDATE` SSE polling with batched read-only `listUserOrders()` + event bus + revocation close.
 
 ### Evaluation & Pre-Deployment Limitations
-- The local model comparison measures shortlist selection. Live hosted provider accuracy, latency and billing remain unmeasured. Set the provider environment variables and a separate `TWIGGY_EVAL_OUTPUT` path to run a tool-loop comparison.
+- The local tool loop uses a constrained action grammar. Live hosted provider accuracy, latency and billing remain unmeasured. Set the provider environment variables and a separate `TWIGGY_EVAL_OUTPUT` path to run a hosted comparison.
 - **Automated semantic rubric != full human review:** `human_adjudicated: false`; manual spot-checks remain recommended for subjective dish suitability.
-- MCP Inspector 2.20.0 previously read a fresh evaluation cart over public HTTPS. That smoke check also listed eight tools, searched with constraints and rejected missing confirmation. The current benchmark ran locally.
+- Over temporary HTTPS, MCP Inspector 2.20.0 read a fresh cart. An independent SDK client verified unauthenticated rejection, token issuance, all eight schemas and tools, user isolation, closed restaurants, diet, allergy and budget blocks, missing and stale approvals, double confirmation, cancellation, actual five-minute expiry and all five delivery stages.
+- Chrome over temporary HTTPS verified registration, ambiguity, diet and budget traps, Hinglish edits, a guest contribution, host refresh, double approval, link revocation and an injected restaurant description. Native speech synthesis entered and exited playback. The input test used mocked speech events. Physical microphone capture and audible output remain unverified. The 40-intent benchmarks ran locally.
 
 ## Engineering Documentation
 - [ARCHITECTURE.md](ARCHITECTURE.md): Implemented system architecture, locking, MCP contract, and consent state machine.

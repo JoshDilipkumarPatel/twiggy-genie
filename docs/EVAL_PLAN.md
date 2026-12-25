@@ -56,8 +56,11 @@ New-Item -ItemType Directory -Force .local | Out-Null
 npm install --prefix .local --ignore-scripts --omit=optional node-llama-cpp@3.22.4 '@node-llama-cpp/win-x64@3.22.4'
 curl.exe -fL --retry 3 -o .local/ranker.gguf 'https://huggingface.co/Qwen/Qwen3-0.6B-GGUF/resolve/23749fefcc72300e3a2ad315e1317431b06b590a/Qwen3-0.6B-Q8_0.gguf?download=true'
 npm run eval:local
+npm run eval:tools
 ```
 
 The comparison uses four CPU threads, greedy decoding and a one-digit grammar. Only requests with at least two eligible candidates in the top meal tier invoke the model. The measured latency includes cold model startup on the first inference and audit queries. Monetary cost counts provider fees and excludes local hardware and electricity. The detailed output defaults to `test-results/local-ranker-eval.json`. Compare [the aggregate](local-ranker-summary.json) with [the offline run](eval-summary.json).
+
+`eval:tools` uses the same pinned model with a grammar of grounded tool calls. It writes `test-results/local-tools-eval.json`. The [separate summary](local-tools-summary.json) distinguishes generated decisions, actual MCP calls, model tokens and fallback previews. A generated clarification has no corresponding MCP call. Deterministic cart reads, recovery searches, consent and placements contribute to the tool totals. Requests resolved by rules alone stay in the denominator. Only synthetic approvals specified by the harness can place an order.
 
 The separate Chrome replay uses isolated test sessions. It checks that the rendered reply matches the stored answer, no browser errors occur and no order is placed on any initial turn. It respects the shared IP rate limit. It does not score semantic correctness.

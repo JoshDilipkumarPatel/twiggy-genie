@@ -10,6 +10,10 @@ import { DELIVERY_FEE_PAISE, HIGH_VALUE_THRESHOLD_PAISE } from '../src/policy-co
 process.env.NODE_ENV = 'test'
 process.env.TWIGGY_DATASET = 'official'
 process.env.PORT = '4336'
+if (process.argv.includes('--local-tools')) {
+  process.env.GENIE_PROVIDER = 'local-tools'
+  process.env.TWIGGY_EVAL_OUTPUT ??= 'test-results/local-tools-eval.json'
+}
 if (process.argv.includes('--local-ranker')) {
   process.env.GENIE_PROVIDER = 'local-ranker'
   process.env.TWIGGY_EVAL_OUTPUT ??= 'test-results/local-ranker-eval.json'
@@ -140,6 +144,8 @@ type EvalRecord = {
   success: boolean
   handling: ReturnType<typeof assessHandling>
   reranked: boolean
+  model_actions: string[]
+  fallback_previews: number
   heuristic_pass: boolean
   semantic_pass: boolean
   catalog_infeasible: boolean
@@ -355,6 +361,8 @@ try {
         success: semanticPass,
         handling,
         reranked: usageEvents.some(u => u.reranked === true),
+        model_actions: events.filter(e => e.type === 'model_action').map(e => e.name),
+        fallback_previews: events.filter(e => e.type === 'model_fallback').length,
         heuristic_pass: heuristicPass,
         semantic_pass: semanticPass,
         catalog_infeasible: !feasibility.feasible,
@@ -653,6 +661,7 @@ try {
     process.env.GENIE_PROVIDER === 'offline'
       ? 'offline rules-v1 (no model inference)'
       : process.env.GENIE_PROVIDER === 'local-ranker' ? 'rules-v1 + ' + rankerName
+      : process.env.GENIE_PROVIDER === 'local-tools' ? 'constrained tool loop + ' + rankerName
       : `${process.env.GENIE_PROVIDER} (${process.env.GENIE_MODEL ?? 'default'})`
 
   const summary = {
@@ -681,6 +690,9 @@ try {
       ])),
     },
     requests_with_inference: outcome.filter(x => x.llm_calls > 0).length,
+    model_actions: Object.fromEntries([...new Set(outcome.flatMap(x => x.model_actions))].map(name =>
+      [name, outcome.flatMap(x => x.model_actions).filter(n => n === name).length])),
+    fallback_previews: outcome.reduce((n,x) => n + x.fallback_previews, 0),
     requests_reordered: outcome.filter(x => x.reranked).length,
     catalog_infeasible_count: outcome.length - feasibleCases.length,
     multi_turn_recovery: {

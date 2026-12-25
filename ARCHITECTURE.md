@@ -1,6 +1,6 @@
 # Twiggy Genie — Architecture and Implementation
 
-The official catalog, browser, proxy, and MCP flows have been exercised locally. MCP Inspector also verified an authenticated cart read through a temporary public HTTPS proxy. Provider tests use mock responses.
+The official catalog, browser, proxy and MCP flows have been exercised locally. A remote SDK client exercised all eight tools over temporary HTTPS. Inspector independently read a fresh cart. The local Qwen run uses real inference. Hosted provider tests use mock responses.
 
 ## 1. Objective and Priorities
 Twiggy Genie is a simulated food-ordering platform built on one shared commerce and policy authority powering both an authenticated remote MCP server (`/mcp`) and Twiggy's own web chat agent (Genie). Safety, tenant isolation, and deterministic checkout authorization live in server code, never in prompts or client state. No real payments, credit cards, or restaurant deliveries are enabled.
@@ -96,6 +96,18 @@ The optional `local-ranker` uses the same path with a CPU model choosing one pos
 
 - **Discovery vs. Ordering:** Suggestion prompts (`"Suggest a vegetarian dinner under ₹400"`, `"Show me Jain options"`, `"Suggest idli from Chaat Hub 1"`) execute read-only MCP calls only, never mutate empty or pre-existing carts, and store sealed 10-minute suggestions for explicit follow-up selection (`"add option 1"` -> live `get_menu` + `add_to_cart` + `preview_order`).
 - **Multi-Turn & Streaming:** Supports quantity edits (`"make it two"`), swaps (`"yes, but swap the dosa for something less spicy"` with multi-item budget validation), removals (`"remove the dosa"`), meal-course ranking (preferring substantial mains over snacks/plain side rice for dinner/lunch), incremental NDJSON text streaming + live tool traces, and local error isolation + cart resync on `CART_CHANGED`.
+
+### Local tool selection and mixed-language chat
+
+With `GENIE_PROVIDER=local-tools`, Genie parses the request and supplies a grammar of eligible function calls to Qwen3-0.6B. The model can search, inspect a menu, select a grounded item, request a review or ask for clarification. After each step the server constructs the next choices from actual results. Profile constraints, quantities, caps and versions are server inputs. If the model fails or declines to request a review after an edit, the application requests one and counts the fallback. Approval and cancellation stay outside inference. The grammar never includes a checkout credential.
+
+Romanized Hindi commands use anchored patterns for quantity, selection and tracking. Consent checks the full original normalized utterance. Common replies use Hinglish templates. Unsupported forms and some recovery explanations remain English.
+
+### Shared carts
+
+The signed-in host creates a 30-minute link for a nonempty eligible cart. A random 256-bit invite travels in a URL fragment. The browser sends it in the body of same-origin requests to `/api/group/view` and `/api/group/add`. PostgreSQL stores its digest. Same-city signed-in guests can see item names, quantities, total and menu choices. Neither addresses nor confirmation IDs are returned. Group actions are web-only and preserve the eight-tool MCP contract.
+
+The service locks both profiles in a stable order, locks the host cart and revalidates the invite. A contribution uses the host cart version and the commerce engine. The stricter total cap and diet and combined allergen exclusions apply to the whole cart at contribution time. Those restrictions persist after revocation until reset. Guest profile changes after contribution do not retroactively update the host cart. Each edit invalidates earlier reviews. Only the owner can check out. New links replace older links. Reset, restaurant change and checkout revoke access. Active group views poll every four seconds in visible tabs.
 
 ## 9. Deployment & Operational Boundaries
 - If the browser receives no initial SSE snapshot in 3.5 seconds, loses the stream, or sees 22 seconds of silence, it polls orders every five seconds. An incoming snapshot restores push mode. History lengths prevent an older response from rolling back the timeline.

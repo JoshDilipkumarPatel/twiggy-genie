@@ -233,7 +233,9 @@ export function readRequest(input: string): Request {
   let restaurant: string | undefined
   const from = /\bfrom\s+([a-z0-9 &'-]+?)(?=,|\bwhatever\b|\bplease\b|$)/.exec(text)
   if (from) {
-    restaurant = from[1].trim()
+    // A trailing Hinglish verb ("from Chaat Hub 1 order kar do") is
+    // normalized to "order" and belongs to the command, not the branch.
+    restaurant = from[1].trim().replace(/\s+order$/, '')
     text = text.replace(from[0], ' ')
   }
 
@@ -359,7 +361,7 @@ type ProviderConfig = {
 
 export function activeProvider(): ProviderConfig | null {
   const provider = process.env.GENIE_PROVIDER ?? 'offline'
-  if (provider === 'offline' || provider === 'local-ranker') return null
+  if (provider === 'offline' || provider === 'local-ranker' || provider === 'local-tools') return null
   if (provider === 'ollama') {
     const model = process.env.GENIE_MODEL ?? 'qwen3'
     if (!model || !/^[A-Za-z0-9_./:-]{1,100}$/.test(model)) throw new Fault('PROVIDER_ERROR')

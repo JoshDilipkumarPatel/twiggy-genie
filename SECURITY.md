@@ -22,6 +22,7 @@
 12. **Transport and database TLS (high):** Production requires HTTPS `PUBLIC_ORIGIN` and TLS-verified `DATABASE_URL` (`rejectUnauthorized: true`, rejecting `sslmode=disable|allow|prefer|no-verify`, supporting `DATABASE_CA_CERT` / `PGSSLROOTCERT`).
 
 ## Verified Security & Abuse-Case Coverage
+- Group invites require a signed-in same-city guest. Anyone with a forwarded link meeting those conditions can view the item list and add eligible items. Share only with trusted guests. Tests cover invite rotation, revocation, expiry, concurrent edits, stale approvals, combined limits and owner-only checkout. A successful contribution captures the guest's restrictions at that time. Restart the group if a guest's requirements change.
 Automated tests (`npm test`, `npm run test:official`, `scripts/proxy-check.ts`, `scripts/eval.ts`, `scripts/browser-check.ts`) verify:
 - Cross-tenant cart, preview, placement, tracking, and cancellation rejection across REST and `/mcp`.
 - Forged, expired, revoked, wrong-audience, and replayed tokens; cascading web logout revocation (including immediate SSE disconnect).
@@ -36,4 +37,4 @@ Automated tests (`npm test`, `npm run test:official`, `scripts/proxy-check.ts`, 
 - Simulated commerce only: no real payments or deliveries, and dataset allergen tags cannot establish real-world kitchen cross-contamination safety.
 - External MCP `confirmation_id` / `high_value_confirmation_id` attest quote binding, not cryptographic proof of human presence on third-party MCP hosts.
 - Live hosted LLM providers (`groq`, `openai`, `gemini`) are mock-tested; live provider quality, cost, and injection resilience must be benchmarked with real credentials before public launch.
-- A temporary HTTPS proxy passed an Inspector cart read. Production hosting, database TLS and persistent availability need separate validation.
+- Temporary HTTPS passed an Inspector cart read and an independent SDK exercise of all eight tools. Persistent hosting, production database TLS and ongoing availability need separate validation.

@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react'
 import { Clock3, Minus, Plus, ShieldCheck, ShoppingBag, Trash2 } from 'lucide-react'
 import { ALLERGEN_LABELS, HIGH_VALUE_THRESHOLD_PAISE } from '../src/policy-constants.ts'
 import { diets } from './account.tsx'
+import { ShareCart } from './groups.tsx'
 import { amount, label, rupees, type Cart, type Pending, type Profile, type Turn } from './api.ts'
 
 const allergenName = (code: string) => ALLERGEN_LABELS[code] ?? label(code)
@@ -17,7 +18,8 @@ function Bill({ cart }: {cart: Cart}) {
   </div>
 }
 
-export function Basket({ cart, profile, busy, edit, review, showProfile }: {
+export function Basket({ cart, profile, busy, edit, review, showProfile, refresh }: {
+  refresh: () => Promise<void>
   cart: Cart, profile: Profile, busy: boolean, edit: Edit, review: () => void, showProfile: () => void
 }) {
   const [resetting, setResetting] = useState(false)
@@ -59,6 +61,7 @@ export function Basket({ cart, profile, busy, edit, review, showProfile }: {
       {!cart.eligible && <p role="alert" className="error">Check your cart for {cart.issues.map(label).join(', ')}.</p>}
       <button className="primary" disabled={busy || !cart.eligible} onClick={review}>Review cart</button>
     </>}
+    <ShareCart cart={cart} refresh={refresh} busyEditing={busy}/>
     <section className="limits stack compact">
       <div className="spread">
         <strong><ShieldCheck size={18}/> Your limits</strong>

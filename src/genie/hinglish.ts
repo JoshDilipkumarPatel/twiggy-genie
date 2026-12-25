@@ -1,0 +1,51 @@
+// Only complete commands can edit a cart. Consent is checked on the original input.
+const quantities: Record<string,string> = {ek:'one',do:'two',teen:'three',chaar:'four',paanch:'five'}
+export function commandFor(text:string) {
+  const qty = /^(?:haan,? (?:lekin|par) )?(?:isko )?(ek|do|teen|chaar|paanch|\d+) kar do$/.exec(text)
+  if (qty) return 'make it ' + (quantities[qty[1]] ?? qty[1])
+  const option = /^option ([123]) (?:add karo|le lo|kar do)$/.exec(text)
+  if (option) return 'add option ' + option[1]
+  if (/^(?:mera )?cart dikhao$/.test(text)) return 'review cart'
+  if (/^(?:mera )?order (?:kahan hai|track karo)$/.test(text)) return 'track order'
+  if (/^(?:mera )?order cancel (?:karo|kar do)$/.test(text)) return 'cancel order'
+  if (/^cart (?:khali|khaali|clear) (?:karo|kar do)$/.test(text)) return 'clear cart'
+  return text
+}
+
+export function usesHinglish(text:string) {
+  return /\b(?:kuch|mujhe|mera|dikhao|batao|sujhao|karo|kar do|haan|nahi|nahin|chahiye|teekha|tikha|ke andar|bina|moongfali|kahan hai)\b/i.test(text)
+}
+
+const replies = new Map([
+  ['Which dish would you like to change the quantity of?', 'Kis dish ki quantity badalni hai?'],
+  ['What would you prefer: a cuisine, a dish, a budget, or delivery time?', 'Kya pasand hai, koi dish, cuisine, budget ya delivery time?'],
+  ['What dish, cuisine, or dietary preference do you have in mind?', 'Aapko kaunsi dish ya cuisine pasand hai?'],
+  ['Which dish or cuisine should I look for?', 'Kaunsi dish ya cuisine dhoondhun?'],
+  ['Which cart item should I replace?', 'Cart mein kaunsi dish badalni hai?'],
+  ['Which order would you like to track?', 'Kaunsa order track karna hai?'],
+  ['Which order do you want to cancel?', 'Kaunsa order cancel karna hai?'],
+  ['Confirm cancellation of this simulated order?', 'Ye demo order cancel karna hai? Confirm karne ke liye “haan” boliye.'],
+  ['Simulated order cancelled.', 'Demo order cancel ho gaya.'],
+  ['Cancellation declined. Your order is unchanged.', 'Theek hai, order cancel nahi hua.'],
+  ['Declined. No order was placed.', 'Theek hai, order place nahi hua.'],
+  ['No matching review is active. Ask me to review your cart.', 'Abhi valid review nahi hai. “Cart dikhao” likhiye.'],
+  ['This review expired or changed. Ask for a fresh review.', 'Review expire ho gaya ya cart badal gaya. “Cart dikhao” likhiye.'],
+  ['Your cart is now empty. What would you like to order?', 'Cart khaali hai. Kya order karna hai?'],
+  ['That exceeds your budget including delivery. Would you like a smaller quantity or a cheaper option?', 'Delivery mila kar budget se zyada ho raha hai. Quantity kam karein ya sasta option dekhein?'],
+  ['That dish contains an allergen you must avoid.', 'Is dish mein aapka allergen hai. Ise add nahi kar sakte.'],
+  ['That dish conflicts with your diet.', 'Ye dish aapki diet mein fit nahi hoti.'],
+])
+
+// Never translate or parse catalog fields, IDs, prices or safety constraints.
+export function replyInHinglish(answer:string) {
+  if (answer.startsWith('Here are eligible options (')) {
+    const lines = answer.split('\n')
+    const heading = lines[0].includes('nothing added') ? 'Abhi cart mein kuch add nahi hua.' : 'Aapka cart nahi badla.'
+    return [heading + ' Ye options hain', ...lines.slice(1,-1), 'Review ke liye option chuniye, jaise “option 1 add karo”.'].join('\n')
+  }
+  if (answer.startsWith('Simulated order placed successfully: ')) {
+    return answer.replace('Simulated order placed successfully: ', 'Demo order place ho gaya! ').replace(/Track it live\.$/, 'Live status dekh sakte hain.')
+  }
+  if (answer.startsWith('Your order is ')) return answer.replace('Your order is ', 'Aapka order abhi ').slice(0,-1) + ' hai.'
+  return replies.get(answer) ?? answer
+}

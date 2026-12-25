@@ -6,8 +6,8 @@ import { Fault } from '../errors.ts'
 import type { Candidate } from './recovery.ts'
 import type { Emit } from './planner.ts'
 
-// Optional CPU-only inference. The model may reorder a safe shortlist. It
-// cannot generate dish IDs, edit constraints or invoke a checkout operation.
+// Optional CPU inference for ranking or selecting grounded function calls.
+// Both modes keep eligibility, confirmation and checkout in the server.
 export const rankerName = 'Qwen3-0.6B-Q8_0'
 const expected = '9465e63a22add5354d9bb4b99e90117043c7124007664907259bd16d043bb031'
 async function initialize() {
@@ -28,6 +28,27 @@ async function initialize() {
 
 let engine: ReturnType<typeof initialize> | undefined
 let queue = Promise.resolve()
+
+// Serialize access to one CPU context. The grammar constrains tool names
+// and arguments, but selection is sampled from the model's logits.
+export async function generateAction(prompt: string, choices: string[], emit: Emit) {
+  const run = queue.then(async () => {
+    const start = performance.now()
+    const { llama, sequence, completion } = await (engine ??= initialize())
+    await sequence.clearHistory()
+    const grammar = await llama.createGrammar({ grammar: 'root ::= ' + choices.map(c => JSON.stringify(c)).join(' | ') })
+    const meter = sequence.tokenMeter.getState()
+    const raw = await completion.generateCompletion(prompt, { grammar, temperature: 0, seed: 1, maxTokens: 100 })
+    const used = sequence.tokenMeter.diff(meter)
+    emit({ type: 'usage', provider: 'local-tools', model: rankerName, llm_calls: 1,
+      input_tokens: used.usedInputTokens, output_tokens: used.usedOutputTokens, cached_tokens: 0,
+      cost_usd: 0, ms: Math.round(performance.now() - start) })
+    if (!choices.includes(raw)) throw new Fault('PROVIDER_ERROR')
+    return raw as string
+  })
+  queue = run.then(() => {}, () => {})
+  return run
+}
 export async function localRank(text: string, shortlist: Candidate[], emit: Emit) {
   if (shortlist.length < 2) return
   const choices = shortlist.slice(0, 5)

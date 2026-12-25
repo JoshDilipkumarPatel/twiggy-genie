@@ -1,0 +1,27 @@
+# Twiggy Genie walkthrough
+
+All orders are simulated. Use fictional accounts. Start with the official dataset and the default offline planner. The local Qwen comparison runs separately.
+
+## Show the order flow
+
+1. Create a vegetarian Bengaluru account with a peanut allergy and a ₹500 budget. Ask “Make it two” with an empty cart. Genie asks which dish to change.
+2. Ask “Order something spicy under ₹300 in 30 minutes, no peanuts.” Open the tool trace and review the total including delivery. “Yes, but make it two” is an edit. When two exceed the cap, the original cart remains intact. Ask for a new review before confirming.
+3. After approval, watch live updates. Try cancelling while the order is still placed or accepted. Cancellation needs its own approval.
+4. With a fresh ₹3,000 account, say “Mujhe ek Mysore Masala Dosa from Chaat Hub 1 order kar do”. Open **Start group order**, create a link and open it in another signed-in browser profile in Bengaluru with the same budget. Add one dosa. Watch the host cart update and the earlier review disappear. Ask the host to make it six. The ₹2,078 total requires two separate approvals. Guests never receive checkout credentials.
+5. Connect an MCP client with a fresh evaluation token as described in the README. Use the remote verification scripts only on a demo deployment. They register synthetic identities and create simulated orders.
+
+## Why confirmation lives in code
+
+A model can misinterpret a user or repeat a tool call. The commerce service binds a random preview secret to the user, channel, cart and policy versions, address and exact quote. It stores the digest, rechecks the state under database locks and enforces a five-minute expiry. Repeated placement of an already consumed preview returns the existing order. Totals above ₹2,000 require a second acknowledgement. Genie keeps the secret away from the model and checks an explicit affirmative against the active review. External MCP hosts must collect human consent themselves.
+
+## When Genie asks or acts
+
+A discovery request lists eligible options. An ambiguous edit gets a single clarifying question. A clear order request may edit the cart, followed by a review. An unavailable dish or restaurant requires a specific alternative selection. Bare “yes” cannot choose a substitute. The server enforces dietary, allergy, budget, availability and version checks on every mutation.
+
+## Explain an evaluation failure
+
+ETA-first ranking selected snacks or plain rice for some dinner requests. Ranking main courses before speed within a suitable set improved the automated strict score from 30 to 34 out of 40. All six remaining misses stay in the denominator. For example, Delhi has no chicken biryani. The separate recovery test offers eligible chicken alternatives for two and waits for a selection and then approval. A substitute cannot count as original-task success.
+
+## Evidence boundaries
+
+Use the README numbers for the exact run. Automated handling, original strict completion and follow-up recovery measure different outcomes. Neither a human review nor the private judge tasks have been scored. Temporary tunnels depend on the local machine and have no persistent hostname.

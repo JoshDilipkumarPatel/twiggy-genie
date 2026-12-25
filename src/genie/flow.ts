@@ -2,10 +2,12 @@ import { randomUUID } from 'node:crypto'
 import { z } from 'zod'
 import { authenticate } from '../accounts.ts'
 import { tokenizeQuery, tokenMatchKind } from '../commerce/catalog.ts'
+import { commandFor, usesHinglish, replyInHinglish } from './hinglish.ts'
 import type { Cart, Dish, Preview, ToolName } from '../commerce/schemas.ts'
 import { pool } from '../db.ts'
 import { Fault } from '../errors.ts'
 import { localRank } from './local-ranker.ts'
+import { localTools } from './local-tools.ts'
 import { continueRequest, explainMiss, rankAlternatives, similarBranch, type Candidate, type Preference } from './recovery.ts'
 import { withGenieTools, type CallTool } from '../mcp-client.ts'
 import { DELIVERY_FEE_PAISE, HIGH_VALUE_THRESHOLD_PAISE } from '../policy-constants.ts'
@@ -142,8 +144,12 @@ function toolSummary(name: ToolName, result: any): string {
   return `Order status: ${result.status}`
 }
 
-function previewReply(p: Preview): string {
+function previewReply(p: Preview, mixed: boolean): string {
   const items = p.cart.items.map(x => `${x.quantity} × ${x.name}`).join(', ')
+  if (mixed) {
+    const more = p.requires_second_confirmation ? ' Iske liye do baar confirmation chahiye.' : ''
+    return `${p.cart.restaurant_name} se ${items}. Delivery mila kar total ${fmt(p.cart.total_paise)}, lagbhag ${p.cart.eta_minutes} minute. Demo order ke liye “haan” ya rokne ke liye “nahi” boliye.${more}`
+  }
   const suffix = p.requires_second_confirmation ? ' This requires a separate second confirmation.' : ''
   return `Review ${items} from ${p.cart.restaurant_name}. Total ${fmt(p.cart.total_paise)} including delivery, estimated ${p.cart.eta_minutes} minutes. Confirm to place this simulated order.${suffix}`
 }
@@ -189,11 +195,13 @@ export async function runTurn(userId: string, session: string, input: unknown, e
     const priorHistory = c.state.messages.map(m => ({ role: m.role, text: m.text }))
     const text = 'text' in turn ? turn.text : turn.action === 'confirm' ? 'Confirm' : 'Decline'
     const normalized = clean(text)
-    const command = /^(?:isko )?do kar do$/.test(normalized) ? 'make it two' : normalized
+    const command = commandFor(normalized)
+    const mixed = usesHinglish(text) || (priorHistory.filter(m=>m.role==='user').slice(-2).some(m=>usesHinglish(m.text))
+      && /^(?:confirm|decline|yes|no|review cart|track order|[123]|add option [123]|make it \w+)$/.test(command))
     c.state.messages.push({ id: randomUUID(), role: 'user', text, trace: [] })
 
     let answer = ''
-    const approve = ('action' in turn && turn.action === 'confirm') || ('text' in turn && affirm.has(command))
+    const approve = ('action' in turn && turn.action === 'confirm') || ('text' in turn && affirm.has(normalized))
     const reject = ('action' in turn && turn.action === 'decline') || ('text' in turn && declines.has(command))
 
     try {
@@ -231,7 +239,7 @@ export async function runTurn(userId: string, session: string, input: unknown, e
         async function review() {
           const p = await call('preview_order', {})
           setPendingFromPreview(c, p)
-          answer = previewReply(p)
+          answer = previewReply(p, mixed)
         }
 
         // 1. Deterministic server-side approval / decline boundary (never delegated to LLM).
@@ -278,7 +286,8 @@ export async function runTurn(userId: string, session: string, input: unknown, e
           }
           if (p.kind === 'place' && p.cart.total_paise > HIGH_VALUE_THRESHOLD_PAISE) {
             c.state.pending = { ...p, id: randomUUID(), kind: 'second' }
-            answer = `The total is ${fmt(p.cart.total_paise)}. Confirm a second time to place this high-value simulated order.`
+            answer = mixed ? `Total ${fmt(p.cart.total_paise)} hai. Is bade demo order ke liye dobara “haan” boliye.`
+              : `The total is ${fmt(p.cart.total_paise)}. Confirm a second time to place this high-value simulated order.`
             return
           }
           // Only this bound, separate authenticated approval path commits an order.
@@ -351,7 +360,7 @@ export async function runTurn(userId: string, session: string, input: unknown, e
           // the model omitted preview_order or edited again after a preview.
           if (latestQuote) {
             setPendingFromPreview(c, latestQuote)
-            answer = previewReply(latestQuote)
+            answer = previewReply(latestQuote, mixed)
           } else if (cartChanged) {
             await review()
           }
@@ -617,8 +626,13 @@ export async function runTurn(userId: string, session: string, input: unknown, e
         }
 
         const sort_by = preference === 'cheaper' ? 'price' : preference === 'best rated' ? 'rating' : 'eta'
-        const search = { ...f, max_price_inr: single / 100, limit: 25, sort_by }
-        const hit = await call('search_restaurants', request.restaurant ? { ...search, query: request.restaurant } : search)
+        const search = { ...f, max_price_inr: single / 100, limit: 25, sort_by, query: request.restaurant ?? f.query } as const
+        const agent = process.env.GENIE_PROVIDER === 'local-tools' ? localTools(text, emit) : null
+        const hit = agent ? await agent.search(call, search, !!preference) : await call('search_restaurants', search)
+        if (!hit) {
+          answer = 'Which dish or cuisine should I look for?'
+          return
+        }
 
         let candidates: Candidate[] = []
 
@@ -743,6 +757,23 @@ export async function runTurn(userId: string, session: string, input: unknown, e
         }
 
         const best = candidates[0]
+        if (agent) {
+          const tier = mealTier(best.d, request)
+          const eligible = candidates.filter(x => mealTier(x.d, request) === tier &&
+            (!cart.items.length || x.r.restaurant_id === cart.restaurant_id))
+          if (!eligible.length) {
+            answer = 'Your cart is from another restaurant. Would you like to clear it first?'
+            return
+          }
+          const preview = await agent.order(call, eligible, { quantity:q, ...caps(request), expected_cart_version:cart.cart_version })
+          if (!preview) {
+            answer = 'Which matching dish should I add?'
+            return
+          }
+          setPendingFromPreview(c, preview)
+          answer = previewReply(preview, mixed)
+          return
+        }
         const menu = await call('get_menu', { restaurant_id: best.r.restaurant_id, ...f, limit: 25 })
         const pick =
           menu.dishes.find(d => d.dish_id === best.d.dish_id) ??
@@ -773,6 +804,7 @@ export async function runTurn(userId: string, session: string, input: unknown, e
         `I could not complete that request (${code.toLowerCase().replaceAll('_', ' ')}). Review your cart before retrying.`
     }
 
+    if (mixed) answer = replyInHinglish(answer)
     c.state.messages.push({ id: randomUUID(), role: 'assistant', text: answer, trace })
     await save(userId, session, c)
     streamAnswer(answer, emit)

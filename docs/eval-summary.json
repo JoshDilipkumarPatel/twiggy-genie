@@ -27,6 +27,8 @@
     }
   },
   "requests_with_inference": 0,
+  "model_actions": {},
+  "fallback_previews": 0,
   "requests_reordered": 0,
   "catalog_infeasible_count": 6,
   "multi_turn_recovery": {
@@ -142,9 +144,9 @@
   "prompt_tokens": 0,
   "completion_tokens": 0,
   "cached_tokens": 0,
-  "avg_latency_ms": 181.9,
-  "p50_latency_ms": 157,
-  "p95_latency_ms": 322,
+  "avg_latency_ms": 263.65,
+  "p50_latency_ms": 206,
+  "p95_latency_ms": 597,
   "cost_usd": 0,
   "utf8_clean": true,
   "default_budget_inr": 500,

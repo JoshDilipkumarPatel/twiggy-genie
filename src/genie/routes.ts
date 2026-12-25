@@ -8,11 +8,13 @@ import { withGenieTools } from '../mcp-client.ts'
 import { limit } from '../web-auth.ts'
 import { lockUser, runTurn, turnSchema } from './flow.ts'
 import { getChat } from './state.ts'
+import { groups } from '../commerce/groups.ts'
 
 const connections = new Map<string, number>()
 
 export function genieRoutes() {
   const router = Router()
+  router.use('/group', groups())
 
   router.get('/cart', async (_req, res) => {
     const cart = await withGenieTools(res.locals.userId, res.locals.session, call => call('view_cart', {}))

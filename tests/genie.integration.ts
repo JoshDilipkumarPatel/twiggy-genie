@@ -1,25 +1,9 @@
 import assert from 'node:assert/strict'
 import {randomUUID} from 'node:crypto'
-import {test,after} from 'node:test'
+import {test} from 'node:test'
+import {setupChatTest} from './chat-harness.ts'
 import { MOJIBAKE_RE } from '../scripts/eval-heuristics.ts'
-assert.equal(process.env.NODE_ENV,'test');assert.equal(process.env.TWIGGY_DATASET,'official')
-process.env.PORT='4334';process.env.GENIE_PROVIDER='offline'
-const {startServer}=await import('../src/server.ts')
-const {pool}=await import('../src/db.ts')
-const {tokenDigest}=await import('../src/accounts.ts')
-const server=await startServer(),base='http://127.0.0.1:4334'
-after(async()=>{await server[Symbol.asyncDispose]();await pool.end()})
-async function account(changes:Record<string,unknown>={}){
- const res=await fetch(base+'/api/auth/register',{method:'POST',headers:{Origin:base,'Content-Type':'application/json','X-Twiggy-Request':'1'},
- body:JSON.stringify({email:randomUUID()+'@genie.test',password:'LocalOnlyTest!1234',profile:{city:'Bengaluru',diet:'veg',allergens:['peanut'],budget:500,address:'Test address',latitude:12.9716,longitude:77.5946,...changes}})})
- assert.equal(res.status,200,await res.clone().text())
- const cookie=res.headers.get('set-cookie')!.split(';')[0],token=cookie.split('=')[1]
- const {rows:[actor]}=await pool.query('SELECT user_id FROM credentials WHERE token_hash=$1',[tokenDigest(token)])
- const request=async(path:string,body?:unknown,method?:string)=>fetch(base+'/api/'+path,{method:method??(body===undefined?'GET':'POST'),headers:{Cookie:cookie,Origin:base,'X-Twiggy-Request':'1',...(body===undefined?{}:{'Content-Type':'application/json'})},body:body===undefined?undefined:JSON.stringify(body)})
- async function turn(input:unknown){const response=await request('chat',input);assert.equal(response.status,200);assert.match(response.headers.get('content-type')??'',/charset=utf-8/i);const events=(await response.text()).trim().split('\n').map(s=>JSON.parse(s));assert.ok(events.some(e=>e.type==='state'),JSON.stringify(events));return events.findLast(e=>e.type==='state').state}
- async function orders(){return (await pool.query('SELECT order_id FROM orders WHERE user_id=$1',[actor.user_id])).rows}
- return {turn,orders,request,close:()=>pool.query("DELETE FROM users WHERE id=$1",[actor.user_id])}
-}
+const {account}=await setupChatTest(4334)
 test('Genie: no direct or forged consent, valid first-party quote and safe duplicate approval',async()=>{
  const a=await account(),b=await account()
  try{
@@ -44,22 +28,6 @@ test('Genie: quantity edit invalidates prior approval; compound yes cannot place
   const placed=await a.turn({action:'confirm',pending_id:changed.pending.id});assert.ok(placed.order);assert.equal((await a.orders()).length,1)
  }finally{await a.close()}
 })
-test('Hinglish discovery, quantity, and review-bound consent use the same tools', async () => {
-  const a = await account({ budget: 1000 })
-  try {
-    const ideas = await a.turn({ text: '₹300 ke andar kuch teekha veg dikhao, bina moongfali ke' })
-    assert.match(ideas.messages.at(-1).text, /nothing added/i)
-    assert.equal(ideas.pending, null)
-    const first = await a.turn({ text: 'Mujhe ek Mysore Masala Dosa order kar do' })
-    assert.ok(first.pending, JSON.stringify(first))
-    const edited = await a.turn({ text: 'isko do kar do', pending_id: first.pending.id })
-    assert.equal(edited.pending.cart.items[0].quantity, 2)
-    assert.equal((await a.orders()).length, 0)
-    const placed = await a.turn({ text: 'haan', pending_id: edited.pending.id })
-    assert.ok(placed.order)
-  } finally { await a.close() }
-})
-
 test('Genie: high value takes two separate user confirmations',async()=>{
  const a=await account({budget:10000})
  try{

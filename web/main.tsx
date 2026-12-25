@@ -1,6 +1,7 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import { Assistants } from './assistants.tsx'
+import { JoinCart } from './groups.tsx'
 import { Plug, History, MapPin, MessageCircle, ShoppingBag, UserRound } from 'lucide-react'
 import { Access, Brand, EditProfile } from './account.tsx'
 import {
@@ -47,11 +48,14 @@ function Workspace({
 
   const { orders, connection } = useOrders(exit, state.order)
 
-  async function refresh() {
+  const revision = useRef(0)
+  const refresh = useCallback(async () => {
+    const request = ++revision.current
     const [nextCart, nextChat] = await Promise.all([api<Cart>('cart'), api<ChatState>('chat')])
+    if (request !== revision.current) return
     setCart(nextCart)
     setState(nextChat)
-  }
+  }, [])
 
   function fail(cause: unknown) {
     if (cause instanceof RequestError && cause.code === 'UNAUTHORIZED') exit()
@@ -64,6 +68,7 @@ function Workspace({
 
   async function send(turn: Turn) {
     if (busy) return
+    revision.current++
     setBusy(true)
     setError('')
     setStreaming({
@@ -94,6 +99,7 @@ function Workspace({
 
   async function edit(id?: string, quantity?: number) {
     if (busy || !cart) return
+    revision.current++
     setBusy(true)
     setError('')
     try {
@@ -301,6 +307,7 @@ function Workspace({
       <div className={'basket-wrap' + (mobileCart ? ' open' : '')}>
         <Basket
           cart={cart}
+          refresh={refresh}
           profile={profile}
           busy={busy}
           edit={(id, q) => void edit(id, q)}
@@ -316,6 +323,7 @@ function Workspace({
         />
       </div>
 
+      <JoinCart />
       {connecting && <Assistants close={() => setConnecting(false)} />}
       {modal && (
         <EditProfile

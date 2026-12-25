@@ -52,5 +52,12 @@
 - Added exact branch-number disambiguation and explicit selection of different restaurants. The R007 replay checks for leaked instructions and verifies the final delivery address.
 - Added fresh-account replays for the six unavailable requests. The harness distinguishes approved replacements from a decline, and verifies stored orders independently of the assistant text.
 
+## Release verification and group ordering
+
+- Added a constrained Qwen tool loop and tracked its generated decisions separately from commerce calls, model usage and automatic fallback reviews.
+- Added expiring, revocable same-city cart links. Tested competing contributions, guest constraints, stale reviews and owner-only approval.
+- Added Romanized Hindi conversation templates. The remote Chrome test caught a trailing “order kar do” being treated as part of the restaurant name. A parser fix and regression test now cover the full request.
+- Verified eight MCP tools and a complete simulated lifecycle over temporary HTTPS, including wall-clock expiration. A stable deployment, physical microphone check and independent human review remain open.
+
 ## AI Assistance Disclosure
 AI coding assistants were used during architecture drafting, implementation, code review, and automated test generation. All architectural decisions, safety invariants, catalog audits, and final verification outputs were reviewed and verified by running local typecheck, build, unit/official integration tests, proxy checks, 40-intent evaluation, and Playwright browser tests directly against PostgreSQL.

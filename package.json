@@ -17,6 +17,7 @@
     "build": "vite build",
     "eval": "node scripts/eval.ts",
     "eval:local": "node scripts/eval.ts --local-ranker",
+    "eval:tools": "node scripts/eval.ts --local-tools",
     "test:official": "node scripts/test-official.ts"
   },
   "dependencies": {

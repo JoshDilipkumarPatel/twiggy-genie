@@ -22,6 +22,8 @@ export const amount = (paise: number) => rupees(paise / 100)
 export const label = (code: string) => code.replaceAll('_', ' ').toLowerCase()
 
 const messages: Record<string, string> = {
+  GROUP_INACTIVE: 'This invite is unavailable. Check that you are a guest in the host’s city and the link is current.',
+  GROUP_LIMITS: 'This cart falls outside your diet, allergy or total budget limits.',
   INVALID_LOGIN: 'Check your email and password and try again.',
   ACCOUNT_UNAVAILABLE: 'That email is unavailable. Try logging in or use another demo email.',
   INVALID_INPUT: 'Check the form fields and try again.',
