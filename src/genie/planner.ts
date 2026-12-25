@@ -113,6 +113,7 @@ export function count(value: string) {
 // Consent is handled separately and always matches the entire original utterance.
 export function hinglish(input: string) {
   return input
+    .replace(/\b(?:from (?:the |this )?(?:same|current|first) (?:restaurant|kitchen)|same restaurant only)\b/g,' ')
     .replace(/\b(?:from (?:a |an |the )?(?:different|another|other) (?:restaurant|kitchen)|(?:dusre|alag) restaurant se)\b/g, ' ')
     .replace(/\b(?:actually|also|as well|too|a little|id like|can i have|could i get|else|would|what about|how about|go ahead and|bhi|zara|thoda|mujhko)\b/g, ' ')
     .replace(/\b(?:a second|another) (?=[a-z])/g, ' ')
@@ -335,7 +336,7 @@ const ollamaResponseSchema = z.object({
   }),
 })
 
-async function boundedJson(response: Response, maxBytes = 65_536) {
+export async function boundedJson(response: Response, maxBytes = 65_536) {
   if (!response.ok || !response.body) throw new Fault('PROVIDER_ERROR')
   const chunks: Buffer[] = []
   let bytes = 0
@@ -366,7 +367,7 @@ type ProviderConfig = {
 
 export function activeProvider(): ProviderConfig | null {
   const provider = process.env.GENIE_PROVIDER ?? 'offline'
-  if (provider === 'offline' || provider === 'local-ranker' || provider === 'local-tools') return null
+  if (provider === 'offline' || provider === 'nvidia' || provider === 'local-ranker' || provider === 'local-tools') return null
   if (provider === 'ollama') {
     const model = process.env.GENIE_MODEL ?? 'qwen3'
     if (!model || !/^[A-Za-z0-9_./:-]{1,100}$/.test(model)) throw new Fault('PROVIDER_ERROR')

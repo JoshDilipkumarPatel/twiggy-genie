@@ -7,7 +7,8 @@ import type { Cart, Dish, Preview, ToolName } from '../commerce/schemas.ts'
 import { pool } from '../db.ts'
 import { Fault } from '../errors.ts'
 import { localRank } from './local-ranker.ts'
-import { localTools } from './local-tools.ts'
+import { constrainedTools, localTools } from './local-tools.ts'
+import { nvidiaAction } from './nvidia.ts'
 import { continueRequest, explainMiss, rankAlternatives, similarBranch, type Candidate, type Preference } from './recovery.ts'
 import { withGenieTools, type CallTool } from '../mcp-client.ts'
 import { DELIVERY_FEE_PAISE, HIGH_VALUE_THRESHOLD_PAISE } from '../policy-constants.ts'
@@ -647,6 +648,7 @@ export async function runTurn(userId: string, session: string, input: unknown, e
         const preference = recovery
           ? /^(?:show |something |anything )?(cheaper|faster|best rated)(?: options?)?$/.exec(command)?.[1] as Preference | undefined
           : undefined
+        const sameOnly = /\b(?:from (?:the |this )?(?:same|current|first) (?:restaurant|kitchen)|same restaurant only)\b/i.test(text)
         const different = /\b(?:another|different|other|dusre|alag) (?:restaurant|kitchen)\b/i.test(text)
         const followUp = recovery ? command.replace(/^(?:how about|what about|try|instead try) /, '').replace(/ instead$/, '') : text
         const parsed = recovery && (qty || preference)
@@ -691,7 +693,8 @@ export async function runTurn(userId: string, session: string, input: unknown, e
 
         const sort_by = preference === 'cheaper' ? 'price' : preference === 'best rated' ? 'rating' : 'eta'
         const search = { ...f, max_price_inr: single / 100, limit: 25, sort_by, query: request.restaurant ?? f.query } as const
-        const agent = process.env.GENIE_PROVIDER === 'local-tools' ? localTools(text, emit) : null
+        const agent = process.env.GENIE_PROVIDER === 'nvidia' ? constrainedTools(text,emit,nvidiaAction)
+          : process.env.GENIE_PROVIDER === 'local-tools' ? localTools(text, emit) : null
         const hit = agent ? await agent.search(call, search, !!preference) : await call('search_restaurants', search)
         if (!hit) {
           answer = 'Which dish or cuisine should I look for?'
@@ -699,6 +702,7 @@ export async function runTurn(userId: string, session: string, input: unknown, e
         }
 
         let candidates: Candidate[] = []
+        let alternativeFor = ''
 
         if (request.restaurant && (f.query || f.cuisine)) {
           // When both a restaurant name and a dish/cuisine are requested, inspect that restaurant's menu directly.
@@ -736,15 +740,28 @@ export async function runTurn(userId: string, session: string, input: unknown, e
             })
         }
 
+        // A named kitchen is a preference that requires explicit permission to change.
+        // Offer the same dish elsewhere without treating an alternative as consent.
+        if (!candidates.length && cart.items.length && request.restaurant && f.query && !sameOnly) {
+          const other = await call('search_restaurants',{...search,query:f.query})
+          const tokens = tokenizeQuery(f.query)
+          candidates = other.restaurants.filter(r=>!matchesBranch(r.name,request.restaurant!))
+            .flatMap(r=>r.dishes.filter(d=>tokens.every(t=>d.name.toLowerCase().includes(t))).map(d=>({r,d})))
+          if (candidates.length) {
+            alternativeFor = 'I couldn’t match “'+f.query+'” at '+request.restaurant+' within your limits. These restaurants have it.'
+          }
+        }
+
         const existing = new Set(cart.deliveries?.map(d=>d.restaurant_id) ?? [cart.restaurant_id])
         const extra = (id:string)=>existing.has(id) ? 0 : DELIVERY_FEE_PAISE
         const projected = (id:string, d:Dish)=>cart.total_paise + d.price_paise*q + extra(id)
         let separateIdeas = false
         if (cart.items.length) {
           if (different) candidates = candidates.filter(x=>!existing.has(x.r.restaurant_id))
+          if (sameOnly) candidates = candidates.filter(x=>existing.has(x.r.restaurant_id))
           const available = candidates.filter(x=>projected(x.r.restaurant_id,x.d)<=cap)
           if (candidates.length && !available.length) {
-            if (different || request.mode !== 'suggest') {
+            if (different || alternativeFor || request.mode !== 'suggest') {
               answer = explanations.BUDGET_EXCEEDED
               return
             }
@@ -753,7 +770,12 @@ export async function runTurn(userId: string, session: string, input: unknown, e
         }
         candidates.sort((a, b) => mealTier(a.d, request) - mealTier(b.d, request))
 
-        let alternativeFor = ''
+        // Prefer an eligible match that incurs no extra delivery fee. The
+        // model only receives this pool when the customer didn't name a branch.
+        if (cart.items.length && !request.restaurant && f.query && !different && !separateIdeas) {
+          const here = candidates.filter(x=>existing.has(x.r.restaurant_id))
+          if (here.length) candidates = here
+        }
         if (
           !candidates.length ||
           (request.meal && ['dinner', 'lunch'].includes(request.meal) && mealTier(candidates[0].d, request) >= 2)
@@ -784,6 +806,10 @@ export async function runTurn(userId: string, session: string, input: unknown, e
             candidates = rankAlternatives(candidates, request, cap, preference ?? (q > 1 ? 'cheaper' : undefined))
           }
           if (!candidates.length) {
+            if (sameOnly && cart.items.length) {
+              answer = 'I couldn’t find that at your current restaurants within your limits. To search elsewhere, ask for the dish from another restaurant.'
+              return
+            }
             answer = reason + ' ' + question
             return
           }
@@ -838,6 +864,14 @@ export async function runTurn(userId: string, session: string, input: unknown, e
         }
 
         const best = candidates[0]
+        const newDelivery = cart.items.length && !existing.has(best.r.restaurant_id) && !request.restaurant && !different
+        const deliveryNotice = (quote:Cart) => {
+          if (!newDelivery) return ''
+          const kitchen = quote.deliveries?.find(d=>!existing.has(d.restaurant_id))
+          if (!kitchen) return ''
+          return mixed ? kitchen.restaurant_name+' se alag delivery aayegi. Extra fee '+fmt(kitchen.fees_paise)+'.\n'
+            : 'I found a match at '+kitchen.restaurant_name+' outside your current cart. It adds '+fmt(kitchen.fees_paise)+' for a separate delivery.\n'
+        }
         if (agent) {
           const tier = mealTier(best.d, request)
           const eligible = candidates.filter(x => mealTier(x.d, request) === tier)
@@ -847,7 +881,7 @@ export async function runTurn(userId: string, session: string, input: unknown, e
             return
           }
           setPendingFromPreview(c, preview)
-          answer = previewReply(preview, mixed)
+          answer = deliveryNotice(preview.cart) + previewReply(preview, mixed)
           return
         }
         const menu = await call('get_menu', { restaurant_id: best.r.restaurant_id, ...f, limit: 25 })
@@ -868,6 +902,8 @@ export async function runTurn(userId: string, session: string, input: unknown, e
           expected_cart_version: cart.cart_version,
         })
         await review()
+        const reviewed = c.state.pending?.cart
+        if (reviewed) answer = deliveryNotice(reviewed) + answer
       })
     } catch (error) {
       const code = error instanceof Fault ? error.code : 'TOOL_FAILURE'

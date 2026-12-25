@@ -102,11 +102,7 @@ export function Chat({state, busy, streaming, send, children, error, clearError}
             submit()
           }
         }}/>
-      <Voice busy={busy} pending={state.pending} send={send} hasDraft={!!draft} onActive={setVoiceActive} reply={state.messages.findLast(m => m.role === 'assistant')?.text}
-        onDraft={words => {
-          setDraft(draft => (draft + ' ' + words).trim().replace(/[\r\n]+/g, ' ').slice(0, 500))
-          field.current?.focus()
-        }}/>
+      <Voice busy={busy} pending={state.pending} send={send} hasDraft={!!draft} onActive={setVoiceActive}/>
       <button aria-label="Send message" className="primary" disabled={busy || voiceActive || !draft.trim()}><ArrowUp/></button>
     </form>
     <small className="footer">Simulated orders only · No payment or delivery</small>

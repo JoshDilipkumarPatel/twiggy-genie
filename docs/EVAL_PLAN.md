@@ -47,6 +47,10 @@ The aggregate `multi_turn_recovery` block reports approved and declined outcomes
 
 For provider comparisons set the environment before running the same command. The default rules engine has no inference cost. Unknown model prices or usage should be reported as unavailable. Avoid mixing provider runs in a single summary.
 
+## Reproduce the NVIDIA comparison
+
+Set `NVIDIA_API_KEY` privately and set `GENIE_MAX_HOSTED_CALLS=300` in the server environment. Run `npm run eval:nvidia` with the official ZIP and Docker available. Use a free-access account with sufficient quota. The command selects the fixed Nemotron model and writes `test-results/nvidia-eval.json` by default. Compare its summary with the [published run](nvidia-summary.json). Check requests with inference, generated calls, usage and fallback counts before interpreting scores. The fee estimate assumes free developer access. Replays and supplemental checks make additional requests outside the main totals.
+
 ## Reproduce the local model comparison
 
 On Windows x64, run the following from the project root after the regular setup. The optional runtime and 639 MB model stay in the ignored `.local` directory. The loader checks the pinned SHA-256 before inference.

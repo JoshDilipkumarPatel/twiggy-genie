@@ -65,5 +65,11 @@
 - Added a guest restaurant selector, English follow-ups and an optional Hugging Face tool provider. Live provider performance is unmeasured.
 - Added dictation and hands-free chat with a live meter, spoken replies and review-specific approval phrases. Chrome checks use a simulated microphone and synthetic recognition events.
 
+## NVIDIA and restaurant selection
+
+- Ran all 40 official requests with NVIDIA Nemotron. The [summary](docs/nvidia-summary.json) separates model actions from MCP calls. The strict score stayed at 34/40. The six scripted recovery conversations resolved and the nine supplemental checks passed.
+- Consolidated speech controls into voice chat and tested the two-delivery flow with simulated browser speech and live NVIDIA inference.
+- Preferred eligible restaurants already in the cart, added an explicit choice when the named restaurant lacks a requested dish, and enabled cross-restaurant search for guests. Split delivery tests into a separate server instance to avoid exhausting the shared test client's rate limit.
+
 ## AI Assistance Disclosure
 AI coding assistants were used during architecture drafting, implementation, code review, and automated test generation. All architectural decisions, safety invariants, catalog audits, and final verification outputs were reviewed and verified by running local typecheck, build, unit/official integration tests, proxy checks, 40-intent evaluation, and Playwright browser tests directly against PostgreSQL.

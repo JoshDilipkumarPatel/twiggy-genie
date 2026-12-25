@@ -33,8 +33,9 @@ function Bill({ cart }: {cart: Cart}) {
   </div>
 }
 
-export function Basket({ cart, profile, busy, edit, review, showProfile, refresh, groupRef }: {
+export function Basket({ cart, profile, busy, edit, review, explore, showProfile, refresh, groupRef }: {
   groupRef: Ref<GroupActions>
+  explore: () => void
   refresh: () => Promise<void>
   cart: Cart, profile: Profile, busy: boolean, edit: Edit, review: () => void, showProfile: () => void
 }) {
@@ -74,6 +75,8 @@ export function Basket({ cart, profile, busy, edit, review, showProfile, refresh
           </div>
         </li>)}
       </ul>
+      <button className="link" disabled={busy} onClick={explore}>+ Explore other restaurants</button>
+      <small>Ask for another dish in chat. Each new restaurant adds ₹20 delivery.</small>
       <Bill cart={cart}/>
       {!cart.eligible && <p role="alert" className="error">Check your cart for {cart.issues.map(label).join(', ')}.</p>}
       <button className="primary" disabled={busy || !cart.eligible} onClick={review}>Review cart</button>

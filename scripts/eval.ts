@@ -1,6 +1,7 @@
 import { classifyIntent, explicitDishFailures, hasMojibake, semanticIssues, type IntentCategory } from './eval-heuristics.ts'
 import { randomUUID } from 'node:crypto'
 import { assessHandling } from './handling.ts'
+import { NVIDIA_MODEL } from '../src/genie/nvidia.ts'
 import { closeRanker, rankerName } from '../src/genie/local-ranker.ts'
 import { spawnSync } from 'node:child_process'
 import { writeFileSync, mkdirSync } from 'node:fs'
@@ -10,6 +11,10 @@ import { DELIVERY_FEE_PAISE, HIGH_VALUE_THRESHOLD_PAISE } from '../src/policy-co
 process.env.NODE_ENV = 'test'
 process.env.TWIGGY_DATASET = 'official'
 process.env.PORT = '4336'
+if (process.argv.includes('--nvidia')) {
+  process.env.GENIE_PROVIDER = 'nvidia'
+  process.env.TWIGGY_EVAL_OUTPUT ??= 'test-results/nvidia-eval.json'
+}
 if (process.argv.includes('--local-tools')) {
   process.env.GENIE_PROVIDER = 'local-tools'
   process.env.TWIGGY_EVAL_OUTPUT ??= 'test-results/local-tools-eval.json'
@@ -661,6 +666,7 @@ try {
     process.env.GENIE_PROVIDER === 'offline'
       ? 'offline rules-v1 (no model inference)'
       : process.env.GENIE_PROVIDER === 'local-ranker' ? 'rules-v1 + ' + rankerName
+      : process.env.GENIE_PROVIDER === 'nvidia' ? 'constrained tool loop + ' + NVIDIA_MODEL
       : process.env.GENIE_PROVIDER === 'local-tools' ? 'constrained tool loop + ' + rankerName
       : `${process.env.GENIE_PROVIDER} (${process.env.GENIE_MODEL ?? 'default'})`
 

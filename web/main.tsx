@@ -323,6 +323,11 @@ function Workspace({
           profile={profile}
           busy={busy}
           edit={(id, q) => void edit(id, q)}
+          explore={() => {
+            setShowOrders(false)
+            setMobileCart(false)
+            void send({ text: 'What else can I get from another restaurant?' })
+          }}
           review={() => {
             setShowOrders(false)
             setMobileCart(false)

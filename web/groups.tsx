@@ -80,7 +80,10 @@ export function JoinCart() {
   const [token,setToken] = useState(()=>/^#group=([\w-]{43})$/.exec(location.hash)?.[1])
   const [cart,setCart] = useState<Shared>()
   const [kitchen,setKitchen] = useState('')
-  const kitchens = [...new Set(cart?.choices.map(c=>c.restaurant))]
+  const [query,setQuery] = useState('')
+  const terms = query.toLowerCase().trim().split(/\s+/)
+  const matches = cart?.choices.filter(d=>terms.every(t=>d.name.toLowerCase().includes(t))) ?? []
+  const kitchens = [...new Set(matches.map(c=>c.restaurant))]
   const selected = kitchens.includes(kitchen) ? kitchen : kitchens.includes(cart?.restaurant ?? '') ? cart?.restaurant : kitchens[0]
   const [notice,setNotice] = useState('')
   const [busy,setBusy] = useState(false)
@@ -124,12 +127,16 @@ export function JoinCart() {
         </div>
         <p className="small">Adding a dish applies your diet, allergies and budget to this entire order. Menu labels cannot rule out cross contact.</p>
         <strong>{cart.choices.length ? 'Add a dish' : 'No more dishes fit the shared limits.'}</strong>
+        {cart.choices.length>0 && <label>Find a dish across restaurants
+          <input type="search" value={query} placeholder="Try Pav Bhaji" maxLength={100} onChange={e=>setQuery(e.target.value)}/>
+        </label>}
+        {query && !matches.length && <small role="status">No matching dishes fit the shared limits.</small>}
         {kitchens.length>0 && <label>Choose a restaurant
           <select value={selected} onChange={e=>setKitchen(e.target.value)}>
             {kitchens.map(name=><option key={name} value={name}>{name}</option>)}
           </select>
         </label>}
-        {cart.choices.filter(c=>c.restaurant===selected).map(d=><div key={d.id} className="spread">
+        {matches.filter(c=>c.restaurant===selected).map(d=><div key={d.id} className="spread">
           <div className="stack compact"><strong>{d.name}</strong><small>{amount(d.price)}{d.fee ? ' + '+amount(d.fee)+' separate delivery' : ''} · {d.eta} min · {d.allergens?.join(', ') || (d.allergens ? 'No listed allergens' : 'Unknown allergens')}</small></div>
           <button className="secondary" aria-label={'Add '+d.name} disabled={busy} onClick={()=>void add(d.id)}>+ Add</button>
         </div>)}

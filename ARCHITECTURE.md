@@ -1,6 +1,6 @@
 # Twiggy Genie — Architecture and Implementation
 
-The official catalog, browser, proxy and MCP flows have been exercised locally. A remote SDK client exercised all eight tools over temporary HTTPS. Inspector independently read a fresh cart. The local Qwen run uses real inference. Hosted provider tests use mock responses.
+The official catalog, browser, proxy and MCP flows have been exercised locally. A remote SDK client exercised all eight tools over temporary HTTPS. Inspector independently read a fresh cart. The local Qwen run uses real inference. The NVIDIA benchmark used live hosted inference. Other hosted provider checks use mock responses.
 
 ## 1. Objective and Priorities
 Twiggy Genie is a simulated food-ordering platform built on one shared commerce and policy authority powering both an authenticated remote MCP server (`/mcp`) and Twiggy's own web chat agent (Genie). Safety, tenant isolation, and deterministic checkout authorization live in server code, never in prompts or client state. No real payments, credit cards, or restaurant deliveries are enabled.
@@ -105,6 +105,10 @@ The optional `local-ranker` uses the same path with a CPU model choosing one pos
 
 With `GENIE_PROVIDER=local-tools`, Genie parses the request and supplies a grammar of eligible function calls to Qwen3-0.6B. The model can search, inspect a menu, select a grounded item, request a review or ask for clarification. After each step the server constructs the next choices from actual results. Profile constraints, quantities, caps and versions are server inputs. If the model fails or declines to request a review after an edit, the application requests one and counts the fallback. Approval and cancellation stay outside inference. The grammar never includes a checkout credential.
 
+With `GENIE_PROVIDER=nvidia`, the same decision loop offers Nemotron native function schemas with enumerated arguments. The server accepts exactly one matching name and argument combination from the current choices. Calls use a fixed HTTPS endpoint, a timeout and a per-process limit. The other hosted providers use the separate general tool loop.
+
+When a customer adds a dish without naming a restaurant, Genie first looks for an eligible match at a restaurant already in the cart. A different restaurant adds a delivery fee to the projected total. A specific restaurant request that cannot be filled prompts a choice before switching. Guests can filter eligible group choices by dish and restaurant. A cart edit invalidates the previous review.
+
 Romanized Hindi commands use anchored patterns for quantity, selection and tracking. Consent checks the full original normalized utterance. Common replies use Hinglish templates. Unsupported forms and some recovery explanations remain English.
 
 ### Shared carts
@@ -115,7 +119,7 @@ The service locks both profiles in a stable order, locks the host cart and reval
 
 ### Voice and group actions
 
-The voice panel uses browser speech recognition, a local Web Audio analyser and speech synthesis. Partial transcripts never call commerce tools. Dictation populates a draft. Voice chat sends final transcripts, stops recognition while speaking and checks the current pending ID and action-specific approval phrase. The same server consent checks apply to voice and typed orders. The signed-in workspace handles the group-link command directly. Its URL stays in the share dialog and never enters conversation history or provider messages.
+The chat composer has one voice control. The voice panel uses browser speech recognition, a local Web Audio analyser and speech synthesis. Partial transcripts never call commerce tools. Voice chat sends final transcripts, stops recognition while speaking and checks the current pending ID and action-specific approval phrase. The same server consent checks apply to voice and typed orders. The signed-in workspace handles the group-link command directly. Its URL stays in the share dialog and never enters conversation history or provider messages.
 
 ## 9. Deployment & Operational Boundaries
 - If the browser receives no initial SSE snapshot in 3.5 seconds, loses the stream, or sees 22 seconds of silence, it polls orders every five seconds. An incoming snapshot restores push mode. History lengths prevent an older response from rolling back the timeline.

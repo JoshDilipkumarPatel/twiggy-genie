@@ -1,6 +1,6 @@
 # Twiggy Genie — Security Design and Threat Model
 
-**Status:** Local implementation verified against automated unit, MCP, Genie, proxy, evaluation, and Playwright browser tests. This is not a formal third-party security certification. Persistent hosting, live managed TLS database, and live LLM provider benchmarking remain pre-release gates.
+**Status:** Local implementation verified against automated unit, MCP, Genie, proxy, evaluation, and Playwright browser tests. This is not a formal third-party security certification. Persistent hosting and live managed TLS database verification remain pre-release gates. The NVIDIA benchmark used fictional requests.
 
 ## Assets, Actors and Boundaries
 - **Assets:** Account credentials/sessions, bearer tokens, delivery addresses, diet/allergen safety profiles, carts/previews/orders, provider API keys, official catalog archive, and service availability.
@@ -34,8 +34,8 @@ Automated tests (`npm test`, `npm run test:official`, `scripts/proxy-check.ts`, 
 - Managed `DATABASE_URL` query parameter validation with verified TLS enforcement (`tests/accounts.test.ts`).
 
 ## Remaining Limitations & Pre-Release Gates
-- Voice mode may transmit audio to browser vendors. A recognized phrase cannot verify the speaker’s identity. Use editable drafts or typed input in shared spaces. The local waveform keeps no recording.
-- The optional Hugging Face route uses a server-side token and a fixed router URL. Keep hosted credentials off public demos unless you have appropriate access controls and provider spending limits.
+- Voice mode may transmit audio to browser vendors. A recognized phrase cannot verify the speaker’s identity. Use typed input in shared spaces. The local waveform keeps no recording.
+- NVIDIA and Hugging Face use server-side credentials and fixed API endpoints. User text can reach the configured provider. Keep hosted credentials off public demos unless you have appropriate access controls and provider spending limits.
 - Simulated commerce only: no real payments or deliveries, and dataset allergen tags cannot establish real-world kitchen cross-contamination safety.
 - External MCP `confirmation_id` / `high_value_confirmation_id` attest quote binding, not cryptographic proof of human presence on third-party MCP hosts.
 - Live hosted LLM providers (`groq`, `openai`, `gemini`) are mock-tested; live provider quality, cost, and injection resilience must be benchmarked with real credentials before public launch.

@@ -5,23 +5,29 @@ import type { Emit } from './planner.ts'
 import type { Candidate } from './recovery.ts'
 import type { Edit, Filters, Preview } from '../commerce/schemas.ts'
 
-type Action = { name: 'search_restaurants' | 'get_menu' | 'add_to_cart' | 'preview_order' | 'clarify'; args: Record<string, unknown> }
+export type Action = { name: 'search_restaurants' | 'get_menu' | 'add_to_cart' | 'preview_order' | 'clarify'; args: Record<string, unknown> }
 type Generate = typeof generateAction
 
-// The model writes a complete function call. Only grounded argument values
-// enter its grammar. Version, dietary limits and price caps are server-owned.
+type SelectAction = (prompt:string, options:Action[], emit:Emit)=>Promise<Action>
+
 export function localTools(text: string, emit: Emit, generate: Generate = generateAction) {
+  return constrainedTools(text,emit,async (prompt,actions,emit)=>{
+    const choices = actions.map(a => a.name + '(' + JSON.stringify(a.args) + ')')
+    const result = await generate(prompt, choices, emit)
+    const index = choices.indexOf(result)
+    if (index < 0) throw new Fault('PROVIDER_ERROR')
+    return actions[index]
+  })
+}
+
+export function constrainedTools(text:string, emit:Emit, select:SelectAction) {
   const request = JSON.stringify(text.slice(0, 220))
   async function decide(observation: string, actions: Action[]) {
-    const choices = actions.map(a => a.name + '(' + JSON.stringify(a.args) + ')')
     const prompt = [
       'Choose the next food ordering function. Clarify only if the request is unclear.',
       'Customer ' + request, observation, 'Next function call:',
     ].join('\n')
-    const result = await generate(prompt, choices, emit)
-    const index = choices.indexOf(result)
-    if (index < 0) throw new Fault('PROVIDER_ERROR')
-    const action = actions[index]
+    const action = await select(prompt,actions,emit)
     emit({ type: 'model_action', name: action.name, args: action.args })
     return action
   }

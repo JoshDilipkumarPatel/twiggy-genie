@@ -1,6 +1,6 @@
 # Twiggy Genie walkthrough
 
-All orders are simulated. Use fictional accounts. Start with the official dataset and the default offline planner. The local Qwen comparison runs separately.
+All orders are simulated. Use fictional accounts. Start with the official dataset and the default offline planner. The local Qwen and hosted NVIDIA comparisons run separately.
 
 ## Show the order flow
 
@@ -12,9 +12,9 @@ All orders are simulated. Use fictional accounts. Start with the official datase
 
 ## Show voice and separate deliveries
 
-With a fresh vegetarian Bengaluru profile and a ₹1,000 budget, tap the waveform and say “Could I get Pav Bhaji from Royal Darbar 61?” Wait for Genie to finish speaking. Ask “Can you also add Mysore Masala Dosa from Chaat Hub 1?” Check the two ETAs, delivery fees and combined total. “Create a group link” opens a private copy dialog and ends listening. A guest can choose a different restaurant and add an eligible item. The previous review will expire after an edit.
+With a fresh vegetarian Bengaluru profile and a ₹1,000 budget, tap the waveform and say “Could I get Pav Bhaji from Royal Darbar 61?” Wait for Genie to finish speaking. Ask “Can you also add Mysore Masala Dosa?” Genie finds another restaurant and keeps the Pav Bhaji. Check the two ETAs, delivery fees and combined total. “Create a group link” opens a private copy dialog and ends listening. A guest can choose a different restaurant and add an eligible item. The previous review will expire after an edit.
 
-Restart voice chat and ask “Press order” to review. Say “Yes, place order” to approve the displayed total. For a high-value order, wait for the second review and say “Yes, confirm again”. Each restaurant has an independent timeline and cancel action. The separate microphone icon only fills a draft.
+Restart voice chat and ask “Press order” to review. Say “Yes, place order” to approve the displayed total. For a high-value order, wait for the second review and say “Yes, confirm again”. Each restaurant has an independent timeline and cancel action.
 
 ## Why confirmation lives in code
 

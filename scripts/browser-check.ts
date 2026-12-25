@@ -22,23 +22,9 @@ const shotDir = process.env.TWIGGY_SCREENSHOT_DIR ?? 'screenshots'
 mkdirSync(shotDir, { recursive: true })
 
 try {
-  // Exercise browser speech controls without recording audio or contacting a speech service.
+  // Expose voice chat in headless Chrome without activating a microphone.
   await page.addInitScript(() => {
-    Object.defineProperty(window, 'SpeechRecognition', {value: class {
-      onresult?: (e: unknown) => void
-      onend?: () => void
-      start() {
-        setTimeout(() => {
-          this.onresult?.({ results: [[{ transcript: 'yes' }]] })
-          this.onend?.()
-        }, 20)
-      }
-      abort() {}
-    }})
-    window.speechSynthesis.speak = line => {
-      document.body.dataset.readBack = line.text
-      line.dispatchEvent(new Event('end'))
-    }
+    Object.defineProperty(window, 'SpeechRecognition', {value:class {}})
   })
   // Reproduce a proxy that opens a stream but never forwards its events.
   await page.addInitScript(() => {
@@ -115,11 +101,9 @@ try {
   await input.fill('order Mysore Masala Dosa')
   await page.getByRole('button', { name: 'Send message' }).click()
   await page.getByRole('button', { name: 'Confirm order', exact: true }).waitFor({ timeout: 15000 })
-  await page.getByRole('button', { name: 'Dictate message' }).click()
-  await page.waitForFunction(() => document.querySelector('textarea')?.value === 'yes')
-  await input.fill('')
-  await page.getByRole('button', { name: 'Read last reply' }).click()
-  assert.match(await page.locator('body').getAttribute('data-read-back') ?? '', /Mysore Masala Dosa/)
+  assert.equal(await page.getByRole('button',{name:'Dictate message'}).count(),0)
+  assert.equal(await page.getByRole('button',{name:'Read last reply'}).count(),0)
+  await page.getByRole('button',{name:'Start voice chat'}).waitFor()
   const bodyText = await page.locator('body').innerText()
   assert.ok(bodyText.includes('×') && bodyText.includes('₹'), 'Expected clean UTF-8 × and ₹ in rendered DOM')
   assert.doesNotMatch(bodyText, MOJIBAKE_RE, 'Detected mojibake in rendered DOM')

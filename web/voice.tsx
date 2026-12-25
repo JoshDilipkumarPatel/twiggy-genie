@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import { AudioLines, Mic, PhoneOff, Square, Volume2 } from 'lucide-react'
+import { AudioLines, PhoneOff } from 'lucide-react'
 import type { ChatState, Turn } from './api.ts'
 import './voice.css'
 
@@ -19,8 +19,8 @@ type Browser = Window & {
 const Recognizer = (window as Browser).SpeechRecognition ?? (window as Browser).webkitSpeechRecognition
 type Phase = 'idle'|'listening'|'thinking'|'speaking'|'error'
 type Props = {
-  busy:boolean, reply?:string, pending:ChatState['pending'], hasDraft:boolean,
-  onActive:(active:boolean)=>void, onDraft:(words:string)=>void,
+  busy:boolean, pending:ChatState['pending'], hasDraft:boolean,
+  onActive:(active:boolean)=>void,
   send:(input:Turn)=>Promise<string|undefined>
 }
 
@@ -70,12 +70,12 @@ function Wave({listening,speaking}:{listening:boolean,speaking:boolean}) {
 export function Voice(props:Props) {
   const [phase,setPhase]=useState<Phase>('idle')
   const [transcript,setTranscript]=useState('')
-  const [live,setLive]=useState(false)
   const active=useRef<Recognition|null>(null)
   const generation=useRef(0)
   const current=useRef(props)
   current.current=props
   const open=phase!=='idle'
+  const live=open && phase!=='error'
   const pending=props.pending
   const phrase=approvalPhrase(pending)
 
@@ -93,7 +93,6 @@ export function Voice(props:Props) {
     silence()
     setPhase(error?'error':'idle')
     setTranscript(error ?? '')
-    setLive(false)
     current.current.onActive(false)
   }
   useEffect(()=>{
@@ -111,15 +110,15 @@ export function Voice(props:Props) {
     if (props.busy && (phase==='listening'||phase==='speaking')) stop()
   },[props.busy,phase])
 
-  function speak(words:string,resume:boolean) {
+  function speak(words:string) {
     if (!window.speechSynthesis || !window.SpeechSynthesisUtterance) return stop('Read-aloud is unavailable. Your reply is in the chat.')
     const id=generation.current
     const line=new SpeechSynthesisUtterance(words.replaceAll('₹','rupees ').replaceAll('×',' times '))
     line.lang='en-IN'
     line.onend=()=>{
       if (generation.current!==id) return
-      if (!resume || document.querySelector('dialog[open]')) return stop()
-      window.setTimeout(()=>{if(generation.current===id) listen(true)},350)
+      if (document.querySelector('dialog[open]')) return stop()
+      window.setTimeout(()=>{if(generation.current===id) listen()},350)
     }
     line.onerror=()=>{if (generation.current===id) stop('Couldn’t read that aloud. Your reply is in the chat.')}
     setPhase('speaking')
@@ -127,7 +126,7 @@ export function Voice(props:Props) {
     window.speechSynthesis.speak(line)
   }
 
-  function listen(call:boolean) {
+  function listen() {
     if (!Recognizer || current.current.busy || document.hidden) return stop()
     silence()
     const id=generation.current
@@ -137,7 +136,6 @@ export function Voice(props:Props) {
     active.current=rec
     rec.lang='en-IN'
     rec.interimResults=true
-    setLive(call)
     setTranscript('')
     setPhase('listening')
     current.current.onActive(true)
@@ -153,17 +151,13 @@ export function Voice(props:Props) {
       rec.onresult=rec.onend=rec.onerror=null
       rec.abort()
       const command=words.toLowerCase().replace(/[,.!?]/g,'').trim()
-      if (!call || words.length>500) {
-        stop()
-        current.current.onDraft(words)
-        return
-      }
+      if (words.length>500) return stop('That request was too long. Try a shorter message.')
       if (/^(?:end call|stop listening|stop voice chat)$/.test(command)) return stop()
       // Never attach a review ID to arbitrary speech. Ambient "yes" cannot approve.
       const confirm=review && command===needed && current.current.pending?.id===review.id
       const decline=review && /^(?:no|decline|nahi|nahin)$/.test(command)
       if (review && !confirm && /^(?:yes|haan|confirm|go ahead|proceed|place the order)\b/.test(command) && !/\b(?:but|lekin|par)\b/.test(command)) {
-        speak('Please say '+needed+' to approve this review, or say no.',true)
+        speak('Please say '+needed+' to approve this review, or say no.')
         return
       }
       setPhase('thinking')
@@ -177,7 +171,7 @@ export function Voice(props:Props) {
         if (generation.current!==id) return
         const p=current.current.pending
         const cue=approvalPhrase(p)
-        speak(response+(p?' For voice approval say '+cue+'.':''),true)
+        speak(response+(p?' For voice approval say '+cue+'.':''))
       },120)
     }
     try {rec.start()} catch {stop('Voice input is unavailable. Type your message instead.')}
@@ -186,28 +180,16 @@ export function Voice(props:Props) {
   return <>
     {open && <section className={'voice-panel '+phase} aria-label="Voice session">
       <div className="voice-heading">
-        <strong><span/>{phase==='error'?'Voice paused':phase==='speaking'?'Genie is speaking':phase==='thinking'?'Checking your request…':live?'Listening':'Dictating'}</strong>
+        <strong><span/>{phase==='error'?'Voice paused':phase==='speaking'?'Genie is speaking':phase==='thinking'?'Checking your request…':'Listening'}</strong>
         <button type="button" className="voice-end" aria-label="End voice session" onClick={()=>stop()}><PhoneOff size={15}/> End</button>
       </div>
       <Wave listening={phase==='listening'} speaking={phase==='speaking'}/>
-      <p aria-live="polite">{transcript || (live?'Ask for food, review your cart or create a group link.':'Speak now. Check the draft before sending.')}</p>
+      <p aria-live="polite">{transcript || 'Ask for food, review your cart or create a group link.'}</p>
       {live && <small>{pending?'To approve, say “'+phrase+'”.':'Voice chat sends final speech automatically.'} Say “end call” to stop.</small>}
     </section>}
-    {Recognizer && <>
-      <button type="button" className="icon" disabled={props.busy || (live && open)}
-        aria-label={phase==='listening'&&!live?'Stop listening':'Dictate message'} aria-pressed={phase==='listening'&&!live}
-        title="Dictate an editable draft" onClick={()=>phase==='listening'?stop():listen(false)}>
-        {phase==='listening'&&!live?<Square size={17}/>:<Mic size={19}/>}
-      </button>
-      <button type="button" className="icon call-voice" disabled={props.busy || props.hasDraft}
+    {Recognizer && <button type="button" className="icon call-voice" disabled={props.busy || props.hasDraft}
         aria-label={live?'End voice chat':'Start voice chat'} aria-pressed={live}
         title={props.hasDraft?'Send or clear the draft first':'Voice chat · speaks replies and sends completed speech automatically'}
-        onClick={()=>live?stop():listen(true)}><AudioLines size={21}/></button>
-    </>}
-    {props.reply && window.speechSynthesis && <button type="button" className="icon" disabled={props.busy || live || phase==='listening'}
-      aria-label={phase==='speaking'?'Stop reading':'Read last reply'} aria-pressed={phase==='speaking'}
-      onClick={()=>phase==='speaking'?stop():speak(props.reply!,false)}>
-      {phase==='speaking'?<Square size={17}/>:<Volume2 size={19}/>}
-    </button>}
+        onClick={()=>live?stop():listen()}><AudioLines size={21}/></button>}
   </>
 }

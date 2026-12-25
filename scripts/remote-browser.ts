@@ -42,14 +42,8 @@ try {
   const host = await member(3000)
   const ambiguous = await say(host,'make it two')
   assert.match(ambiguous.messages.at(-1).text,/which dish/i)
-  if (process.argv.includes('--speech')) {
-    // Keep microphone permission untouched. Observe native playback events.
-    await button(host,'Read last reply').click()
-    await host.waitForFunction(()=>speechSynthesis.speaking)
-    await host.waitForFunction(()=>!speechSynthesis.speaking)
-    await button(host,'Read last reply').waitFor()
-    console.log('Chrome speech synthesis started and stopped for the clarification.')
-  }
+  assert.equal(await button(host,'Read last reply').count(),0)
+  assert.equal(await button(host,'Dictate message').count(),0)
   for (const text of ['order Peanut Chikki','order Chicken Kathi Roll','order Mysore Masala Dosa under 50']) {
     const state = await say(host,text)
     assert.ok(!state.order && !state.pending)
@@ -74,6 +68,7 @@ try {
   await host.locator('.review').waitFor({state:'hidden'})
   assert.equal(await guest.locator('.basket .count').innerText(),'0')
   console.log('Passed mixed-language edits, group join, contribution, owner refresh and fresh review requirement.')
+  await dialog.getByLabel('Find a dish across restaurants').fill('Pav Bhaji')
   await dialog.getByLabel('Choose a restaurant').selectOption({label:'Royal Darbar 61'})
   await dialog.getByRole('button',{name:'Add Pav Bhaji',exact:true}).first().click()
   await host.locator('.basket').getByText('2 separate deliveries').waitFor()
