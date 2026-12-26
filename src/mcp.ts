@@ -20,7 +20,7 @@ const descriptions: Record<ToolName, string> = {
   get_menu:
     'List matching dishes that pass profile and cart checks. An empty list means no eligible match.',
   add_to_cart:
-    'Set allow_split=true to keep existing dishes and add a separate ₹20 delivery from another restaurant. Use swap with replace_dish_id, switch to discard the old cart, or clear to empty the cart and reset ephemeral cart-level caps. Immutable profile policy always remains enforced.',
+    'For a list, pass items and expected_cart_version to add all dishes atomically. Set allow_split=true to keep existing dishes and add a separate ₹20 delivery from another restaurant. Use swap with replace_dish_id, switch to discard the old cart, or clear to empty the cart and reset ephemeral cart-level caps. Immutable profile policy always remains enforced.',
   view_cart:
     'Read cart revision, items, delivery fee, total, estimated minutes and eligibility.',
   preview_order:

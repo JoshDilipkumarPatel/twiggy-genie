@@ -215,7 +215,11 @@ export async function editCart(ctx: Context, input: Edit) {
   }
   expectVersion(state, input.expected_cart_version)
   const previous = new Set(ctx.quantities.keys())
-  applyEdit(ctx.quantities, input)
+  if (input.items) {
+    if (input.expected_cart_version === undefined || input.dish_id || input.quantity || input.replace_dish_id ||
+        (input.operation && input.operation !== 'add')) throw new Fault('INVALID_ARGUMENTS')
+    for (const line of input.items) applyEdit(ctx.quantities, line)
+  } else applyEdit(ctx.quantities, input)
   if (input.operation === 'switch') await db.query('DELETE FROM group_links WHERE owner_id=$1',[user_id])
   if (input.operation === 'clear') {
     // Clearing a cart releases ephemeral cart-only request caps so MCP clients cannot deadlock;

@@ -31,6 +31,7 @@ const filters = {
 export const inputs = {
   search_restaurants: z.strictObject({
     city: text.max(50).optional(), ...filters,
+    dish_name: text.optional().describe('Match this dish name exactly, including menu variants of the same dish.'),
     sort_by: z.enum(['price', 'rating', 'eta']).optional().describe('Dish priority within each restaurant'),
     diagnose: z.strictObject({
       query: text.optional(), cuisine: text.optional(), restaurant: text.optional(),
@@ -40,7 +41,9 @@ export const inputs = {
   get_menu: z.strictObject({ restaurant_id: text, ...filters }),
   add_to_cart: z.strictObject({
     ...constraints,
-    dish_id: text.optional().describe('Required except for clear'),
+    dish_id: text.optional().describe('Required except for clear or a batch addition'),
+    items: z.array(z.strictObject({dish_id:text,quantity:z.int().min(1).max(20)})).min(1).max(8).optional()
+      .describe('Atomic additions. Use instead of dish_id and quantity, with the current expected_cart_version.'),
     operation: z.enum(['add', 'set', 'remove', 'swap', 'switch', 'clear']).optional(),
     allow_split: z.boolean().optional().describe('Keep existing items when adding another restaurant. Each restaurant adds a separate ₹20 delivery.'),
     replace_dish_id: text.optional().describe('For swap only, the existing dish to remove'),

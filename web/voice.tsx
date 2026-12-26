@@ -1,11 +1,13 @@
 import { useEffect, useRef, useState } from 'react'
 import { AudioLines, PhoneOff } from 'lucide-react'
+import { HIGH_VALUE_THRESHOLD_PAISE } from '../src/policy-constants.ts'
 import type { ChatState, Turn } from './api.ts'
 import './voice.css'
 
 type Recognition = {
   lang: string
   interimResults: boolean
+  continuous: boolean
   start(): void
   abort(): void
   onresult: ((event: { results: ArrayLike<ArrayLike<{transcript:string}> & {isFinal?:boolean}> }) => void) | null
@@ -26,6 +28,37 @@ type Props = {
 
 function approvalPhrase(p:Props['pending']) {
   return p?.kind==='cancel'?'yes cancel order':p?.kind==='second'?'yes confirm again':'yes place order'
+}
+
+function speechRupees(paise: number) {
+  return paise % 100 === 0 ? `${paise / 100} rupees` : `${(paise / 100).toFixed(2)} rupees`
+}
+
+// Speak the authorized quote without reading punctuation or the text-chat consent cue.
+function spokenReview(p: NonNullable<Props['pending']>) {
+  const cart = p.cart!
+  const cash = (paise: number) => speechRupees(paise)
+  const deliveries = cart.deliveries ?? [{
+    restaurant_name: cart.restaurant_name, dish_ids: cart.items.map(i => i.dish_id),
+    eta_minutes: cart.eta_minutes, total_paise: cart.total_paise,
+  }]
+  const count = deliveries.length
+  const lines = deliveries.map(d => {
+    const items = cart.items.filter(i => d.dish_ids.includes(i.dish_id)).map(i => i.quantity + ' ' + i.name)
+    const names = new Intl.ListFormat('en-IN').format(items)
+    const subtotal = count > 1 ? ' That delivery is ' + cash(d.total_paise) + '.' : ''
+    return 'From ' + d.restaurant_name + ', ' + names + ', arriving in about ' + d.eta_minutes + ' minutes.' + subtotal
+  })
+  const highValueNote = cart.total_paise > HIGH_VALUE_THRESHOLD_PAISE
+    ? ['Because the total is above 2,000 rupees, you will be asked to confirm a second time.']
+    : []
+  return [
+    count > 1 ? 'You have ' + count + ' separate deliveries.' : 'You have one delivery.',
+    ...lines,
+    'Your total is ' + cash(cart.total_paise) + ', including ' + cash(cart.fees_paise) + ' for delivery.',
+    ...highValueNote,
+    'You can change a quantity or say no. To approve ' + (count > 1 ? 'these simulated orders' : 'this simulated order') + ', say yes place order.',
+  ].join(' ')
 }
 
 // The meter reads a short local sample and never records or uploads it.
@@ -136,17 +169,34 @@ export function Voice(props:Props) {
     active.current=rec
     rec.lang='en-IN'
     rec.interimResults=true
+    rec.continuous=true
     setTranscript('')
     setPhase('listening')
     current.current.onActive(true)
     rec.onerror=()=>{if (generation.current===id) stop('Couldn’t hear you. Check microphone access or type your message.')}
-    rec.onend=()=>{if (generation.current===id) stop()}
-    rec.onresult=async e=>{
-      if (generation.current!==id || active.current!==rec) return
-      const results=Array.from(e.results)
-      const words=results.map(r=>r[0]?.transcript).join(' ').trim()
+    let timer: number | undefined
+    let finalWords = ''
+    rec.onend = () => {
+      if (generation.current !== id) return
+      window.clearTimeout(timer)
+      if (finalWords) void submit(finalWords)
+      else stop()
+    }
+    rec.onresult = e => {
+      if (generation.current !== id || active.current !== rec) return
+      const results = Array.from(e.results)
+      const words = results.map(r => r[0]?.transcript).join(' ').trim()
+      window.clearTimeout(timer)
       setTranscript(words)
-      if (!words || results.some(r=>r.isFinal===false)) return
+      finalWords = ''
+      if (!words || results.some(r => r.isFinal === false)) return
+      // Continuous recognition can finalize a phrase during a pause between dishes.
+      finalWords = words
+      timer = window.setTimeout(() => void submit(words), 1100)
+    }
+    async function submit(words: string) {
+      if (generation.current !== id || active.current !== rec) return
+      finalWords = ''
       active.current=null
       rec.onresult=rec.onend=rec.onerror=null
       rec.abort()
@@ -171,7 +221,8 @@ export function Voice(props:Props) {
         if (generation.current!==id) return
         const p=current.current.pending
         const cue=approvalPhrase(p)
-        speak(response+(p?' For voice approval say '+cue+'.':''))
+        if (p?.kind==='place' && p.cart && p.id!==review?.id) speak(spokenReview(p))
+        else speak(response+(p?' For voice approval say '+cue+'.':''))
       },120)
     }
     try {rec.start()} catch {stop('Voice input is unavailable. Type your message instead.')}

@@ -140,7 +140,7 @@ export function hinglish(input: string) {
 
 // Deterministic offline request parser. Prices are requested caps only,
 // never a source of price truth or a way to relax profile/cart safety limits.
-export function readRequest(input: string): Request {
+export function readConstraints(input: string) {
   const filters: Filters = {}
   const excluded: string[] = []
   let text = hinglish(clean(input)).replace(/(\d),(?=\d{3}\b)/g, '$1')
@@ -230,6 +230,11 @@ export function readRequest(input: string): Request {
     filters.diet = filters.diet ?? 'veg'
   }
 
+  return {text,filters,mode}
+}
+
+export function readRequest(input: string): Request {
+  let {text,filters,mode} = readConstraints(input)
   let quantity: number | undefined
   text = text.replace(/\bfor\s+(one|two|three|four|five|six|seven|eight|nine|ten|\d+)\b/, (_, raw: string) => {
     quantity = count(raw)

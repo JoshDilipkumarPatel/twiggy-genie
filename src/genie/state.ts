@@ -67,6 +67,13 @@ export type ProfileSummary = {
 }
 
 export type Conversation = {
+  remaining?: {
+    lines: {dish:string, quantity:number, restaurant?:string}[]
+    filters: Request['filters']
+    same:boolean
+    version:number
+    expiresAt:string
+  }
   recovery?: { request: Request; expiresAt: string; version: number }
   state: ChatState
   confirmation?: string
@@ -90,13 +97,14 @@ function seal(userId: string, session: string, chat: Conversation) {
         expires_at: chat.suggestions_expires_at ?? new Date(Date.now() + SUGGESTION_TTL_MS).toISOString(),
       }
     : undefined
-  if (!chat.state.pending && !suggestions && !chat.recovery) return null
+  if (!chat.state.pending && !suggestions && !chat.recovery && !chat.remaining) return null
   const iv = randomBytes(12)
   const cipher = createCipheriv('aes-256-gcm', key(userId, session), iv)
   const body = JSON.stringify({
     pending: chat.state.pending,
     confirmation: chat.confirmation,
     suggestions,
+    remaining: chat.remaining,
     recovery: chat.recovery,
     policy: chat.policy,
   })
@@ -113,6 +121,7 @@ function unseal(userId: string, session: string, bytes: Buffer | null) {
       pending: Pending | null
       confirmation?: string
       suggestions?: SealedSuggestions | Suggestion[]
+      remaining?: Conversation['remaining']
       recovery?: Conversation['recovery']
       policy: number
     }
@@ -149,7 +158,11 @@ export async function load(userId: string, session: string): Promise<Conversatio
   const recovery = saved?.recovery
   const expired = !!recovery && (Date.parse(recovery.expiresAt) <= Date.now() || recovery.version !== (row.cart_version ?? 0))
   const { suggestions, expiresAt } = activeSuggestions(saved?.suggestions, policyChanged || expired)
+  const remainingExpired = !!saved?.remaining && (
+    Date.parse(saved.remaining.expiresAt) <= Date.now() || saved.remaining.version !== (row.cart_version ?? 0)
+  )
   return {
+    remaining: !policyChanged && !remainingExpired ? saved?.remaining : undefined,
     recovery: policyChanged || expired ? undefined : recovery,
     state: {
       messages: row.messages ?? [],

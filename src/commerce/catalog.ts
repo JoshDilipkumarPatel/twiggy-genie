@@ -163,10 +163,18 @@ export function tokenMatchKind(
 
 // Only the aggregate price floor can exceed the cap. All returned dishes
 // still pass inspect(), the normal search filters and the group budget.
+function matchesExactDishName(rowName: string, targetName: string): boolean {
+  const lowered = targetName.toLowerCase()
+  return [rowName, rowName.replace(/\s*\([^()]*\)$/, '')].some(name => name.toLowerCase() === lowered)
+}
+
 function diagnose(rows: Row[], profile: Profile, limits: Limits, input: Filters,
   target: NonNullable<Filters['diagnose']>, cap: number): Diagnosis {
   const branch = target.restaurant?.toLowerCase()
   const tokens = tokenizeQuery(target.query)
+  const exactDishTarget = input.dish_name && target.query?.toLowerCase() === input.dish_name.toLowerCase()
+    ? input.dish_name
+    : undefined
   let foundRestaurant = false, foundDish = false, open = false, compatible = false
   let cityPrice = Infinity, targetPrice = Infinity
   for (const row of rows) {
@@ -174,7 +182,7 @@ function diagnose(rows: Row[], profile: Profile, limits: Limits, input: Filters,
     const atBranch = !branch || (/\d$/.test(branch) ? name === branch : name.includes(branch))
     if (atBranch) foundRestaurant = true
     const matches = atBranch && (!target.cuisine || row.cuisine.toLowerCase() === target.cuisine.toLowerCase()) &&
-      tokenMatchKind(row, tokens, false) === 'dish'
+      (exactDishTarget ? matchesExactDishName(row.name,exactDishTarget) : tokenMatchKind(row, tokens, false) === 'dish')
     if (matches) foundDish = true
     if (!row.is_open || !row.available) continue
     if (matches) open = true
@@ -251,6 +259,7 @@ export async function discover(
     if (cuisine && !row.cuisine.toLowerCase().includes(cuisine) && !row.cuisines.some(c => c.toLowerCase().includes(cuisine))) {
       continue
     }
+    if (input.dish_name && !matchesExactDishName(row.name, input.dish_name)) continue
     const matchKind = tokenMatchKind(row, tokens, !restaurantId)
     if (!matchKind) continue
     const { dish, issues, distance } = inspect(profile, limits, row)

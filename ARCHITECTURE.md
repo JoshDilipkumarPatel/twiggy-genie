@@ -127,3 +127,9 @@ The chat composer has one voice control. The voice panel uses browser speech rec
 - App binds loopback (`127.0.0.1`) behind an HTTPS reverse proxy (`PUBLIC_ORIGIN=https://...`, `TRUST_PROXY=1`). Local dev allows both `127.0.0.1:<port>` and `localhost:<port>`.
 - Managed PostgreSQL `DATABASE_URL` supports standard query parameters (`sslmode=require|verify-full`, `channel_binding`, `options`, `pgbouncer`) while rejecting insecure SSL modes (`disable`, `allow`, `prefer`, `no-verify`) and enforcing verified TLS (`DATABASE_CA_CERT` / `PGSSLROOTCERT` supported).
 - Unhandled server errors emit redacted JSON logs (`request_id`, `method`, `path`, `error_name`, `pg_code`, sanitized message/stack) while returning generic `{ error: 'SERVICE_ERROR', request_id }`.
+
+## Spoken lists
+
+Genie removes shared limits before separating quantities and dish names. A brief pause can split speech into several browser results. The voice panel waits 1.1 seconds after the last final result and discards unfinished transcripts. In NVIDIA mode the server asks for structured dish names and quantities and checks them against the transcript. The model cannot supply checkout credentials, prices or permissions. A local parser handles known spellings when inference is unavailable.
+
+Genie checks each dish through MCP and compares eligible combinations of up to eight lines. It prefers fewer additional deliveries within the budget, then lower cost and shorter ETA. A single versioned cart edit rechecks the entire basket. If a line is blocked, the session can retain the remaining request for ten minutes. “Add the rest” reruns availability checks and creates a review. A cart or profile change invalidates the offer. Spoken totals and delivery times come from the server quote.

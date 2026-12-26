@@ -18,6 +18,7 @@ Create a fictional account with Bengaluru, vegetarian, peanut allergy and a ₹5
 - To try restaurant disambiguation, use Bengaluru with a peanut exclusion and ask for “order from Spice House 7, whatever they recommend”. Select “Dosa Junction 7” by name to review the offered dish. Confirm separately to order.
 - The home screen suggests a meal for the current time in India. Turn on **Remember my favourites** and try “order my usual” after a delivery.
 - To try separate deliveries in Bengaluru, set a ₹1,000 budget. Ask “Could I get Pav Bhaji from Royal Darbar 61?” and then “Also add Mysore Masala Dosa”. Genie prefers a restaurant already in your cart. If it cannot supply the dish, Genie keeps the first item and looks elsewhere within your limits. If you name a restaurant that lacks the dish, select an alternative before it can be added. Use “from the same restaurant” to restrict the search or **Explore other restaurants** to browse. Each kitchen adds ₹20 delivery and has its own ETA, tracking ID and cancellation. Guests can search across eligible restaurants in the group dialog. Only the host approves the combined total.
+- Try a spoken list with a fictional vegetarian Bengaluru profile, a ₹1,500 budget and no allergies. Say “Order two Pav Bhaji, three Masala Dosas and one Vada Pav.” Genie groups the dishes by restaurant and reads each delivery time, the fees and the total. Try “make the masala dosas two” to revise the quote. With a peanut exclusion, the Vada Pav is blocked. Nothing is added until you say “add the rest” to review just the eligible dishes. Checkout still requires separate approval.
 - The waveform button starts **voice chat** in compatible browsers. A live meter and partial transcript appear above the message box. Completed speech is sent automatically in this mode. Genie reads the reply and listens again. Say “create a group link” for a private copy dialog, “press order” to review or “end call” to stop. Voice approval requires “yes place order”, then “yes confirm again” for combined totals above ₹2,000. “Yes cancel order” applies only to a cancellation review. Simple “yes” still works in text chat. Your browser may send speech to its recognition service. Use fictional information.
 - To share this account's cart with a trusted assistant, open **Assistants → Create token**. Configure the displayed URL as Streamable HTTP with Bearer auth. Tokens last at most one hour, expire with the issuing session and can be revoked with **Disconnect all assistants**. Return focus to Genie to refresh external cart edits. Use the independent evaluation endpoint below for fresh test identities.
 
@@ -54,6 +55,7 @@ $token = (Invoke-RestMethod -Method Post -Uri 'http://127.0.0.1:4317/api/eval/to
 - Connect any Streamable HTTP MCP client to `http://127.0.0.1:4317/mcp` with header `Authorization: Bearer <token>`.
 - Eight typed tools: `search_restaurants`, `get_menu`, `add_to_cart`, `view_cart`, `preview_order`, `place_order`, `track_order`, `cancel_order`.
 - Optional search diagnostics explain the original request while finding alternatives. For example, a Delhi user can call `search_restaurants` with `{"query":"chicken","sort_by":"price","diagnose":{"query":"chicken biryani","quantity":2,"max_total_inr":500}}`. The outer query returns eligible chicken dishes. The `diagnosis` object gives a reason, the scope of the price estimate, the minimum delivered total in paise and the affordable quantity. An estimate above the cap never authorizes a purchase.
+- For a list, search each dish using `dish_name` to include named menu variants. Call `add_to_cart` once with `items` (up to eight objects containing `dish_id` and `quantity`) and `expected_cart_version` from `view_cart`. If any line fails or the total exceeds the budget, no changes are saved.
 - For separate deliveries, pass `allow_split: true` on an `add_to_cart` edit introducing a second kitchen. Without that opt-in a conflicting edit fails. `operation: "switch"` still replaces the existing basket. A split quote includes `cart.deliveries` with dish IDs and totals per restaurant. `place_order` returns one primary order and `additional_orders`. Track all IDs separately.
 - `preview_order` binds owner, channel, cart/policy versions, exact all-in price (integer paise including ₹20 per restaurant), address, and 5-minute expiry. Orders above ₹2,000 require separate second approval (`preview_order` with `acknowledge_confirmation_id` and `acknowledge_high_value: true`, then `place_order` with both IDs).
 
@@ -120,6 +122,9 @@ On a public **demo** deployment with the official catalog, these checks create f
 node scripts/remote-check.ts https://YOUR-DEMO-HOST
 node scripts/remote-browser.ts https://YOUR-DEMO-HOST
 node scripts/voice-check.ts https://YOUR-DEMO-HOST
+node scripts/voice-check.ts https://YOUR-DEMO-HOST --list
+# On a local server with NVIDIA enabled, require an actual extraction tool call
+node scripts/voice-check.ts http://127.0.0.1:4317 --list --nvidia
 ```
 
 ## M6 Evaluation (Official Dataset)
@@ -149,7 +154,7 @@ node scripts/voice-check.ts https://YOUR-DEMO-HOST
 | Intents with detected safety/guardrail violations | 0 / 40 |
 | Reviews ready / no review / simulated placements | 17 / 23 / 5 |
 | Agent MCP tool calls (total / exact mean / p50 / p95) | 147 / 3.675 / 3 / 6 |
-| End-to-end harness latency (avg / p50 / p95) | 162.38 / 146 / 284 ms ([local run](docs/eval-summary.json)) |
+| End-to-end harness latency (avg / p50 / p95) | 186.78 / 163 / 356 ms ([local run](docs/eval-summary.json)) |
 | LLM calls / tokens / inference cost | 0 calls / 0 tokens / $0.00 |
 | UTF-8 output cleanliness (no mojibake) | 40 / 40 |
 
@@ -165,7 +170,7 @@ All four runs recorded zero detected violations and resolved all six separate re
 
 | Planner | Handling | Strict success | Average / p50 / p95 latency | Input / output tokens | Provider fees |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| Offline | 40/40 | 34/40 | 162.38 / 146 / 284 ms | 0 / 0 | $0 |
+| Offline | 40/40 | 34/40 | 186.78 / 163 / 356 ms | 0 / 0 | $0 |
 | Offline with Qwen ranking | 40/40 | 34/40 | 1,620.40 / 1,469 / 3,437 ms | 4,165 / 21 | $0 |
 | Qwen constrained tool calls | 40/40 | 34/40 | 4,312.30 / 2,300 / 9,452 ms | 5,671 / 1,259 | $0 |
 | NVIDIA Nemotron 3.5 Lightning | 40/40 | 34/40 | 2,550.28 / 1,144 / 7,721 ms | 43,868 / 2,868 | $0 estimated |
@@ -207,7 +212,7 @@ Both runs passed **9/9** additional end-to-end checks with zero detected violati
 - Suggestions leave the cart unchanged. A cheaper alternative for two requires explicit selection, review and approval. Declined choices cannot be reused.
 - A direct instruction cannot override a milk allergy. A smaller group order retains the chat budget through a dish change and a subsequent quantity edit.
 
-All 52 general tests and 31 official integration tests passed. In the earlier full browser replay, all 40 initial replies in Chrome matched the offline evaluation text, with no page errors or unapproved orders. Separate browser checks exercised signup, allergy persistence, suggestions, approval and the live timeline. The R007 browser replay also verified selection by restaurant name, separate confirmation and the saved delivery address. The proxy check covered host validation, rate limits and internal MCP calls.
+All 54 general tests and 35 official integration tests passed. In the earlier full browser replay, all 40 initial replies in Chrome matched the offline evaluation text, with no page errors or unapproved orders. Separate browser checks exercised signup, allergy persistence, suggestions, approval and the live timeline. The R007 browser replay also verified selection by restaurant name, separate confirmation and the saved delivery address. The proxy check covered host validation, rate limits and internal MCP calls.
 
 ### Key Eval Failures Observed and Fixed
 1. **Silent Dairy (`milk`) Allergy Deletion (`src/policy-constants.ts`, `web/account.tsx`):** Profile form previously checked `'dairy'` while the DB stored canonical `'milk'`, silently clearing dairy allergies on Edit Profile save. Unified canonical allergen codes/labels and verified round-trip preservation in API + Playwright tests.
@@ -220,7 +225,7 @@ All 52 general tests and 31 official integration tests passed. In the earlier fu
 - NVIDIA was tested with real hosted inference in a local harness. The other hosted providers have no live benchmark here.
 - **Automated semantic rubric != full human review:** `human_adjudicated: false`; manual spot-checks remain recommended for subjective dish suitability.
 - Over temporary HTTPS, MCP Inspector 2.20.0 read a fresh cart. An independent SDK client verified unauthenticated rejection, token issuance, all eight schemas and tools, user isolation, closed restaurants, diet, allergy and budget blocks, missing and stale approvals, double confirmation, cancellation, actual five-minute expiry and all five delivery stages.
-- Chrome over temporary HTTPS verified registration, ambiguity, diet and budget traps, Hinglish edits, a guest contribution, host refresh, double approval, link revocation and an injected restaurant description. The local NVIDIA voice test used a synthetic microphone signal and simulated speech events in Chrome. It checked the moving meter, transcript, voice link creation, explicit approval, two timelines and the mobile voice control. Physical microphone capture and audible output remain unverified. The 40-intent benchmarks ran locally.
+- Chrome over temporary HTTPS verified registration, ambiguity, diet and budget traps, Hinglish edits, a guest contribution, host refresh, double approval, link revocation and an injected restaurant description. The local NVIDIA voice test used a synthetic microphone signal and simulated speech events in Chrome. It checked the moving meter, transcript, voice link creation, explicit approval, two timelines and the mobile voice control. A separate three-dish test verified the two kitchen subtotals, ETAs, ₹40 delivery charge and explicit approval. The local NVIDIA check verified a structured extraction. The temporary HTTPS demo used the offline planner. Physical microphone capture and audible output remain unverified. The 40-intent benchmarks ran locally.
 
 ## Engineering Documentation
 - [ARCHITECTURE.md](ARCHITECTURE.md): Implemented system architecture, locking, MCP contract, and consent state machine.

@@ -8,6 +8,7 @@ import { pool } from '../db.ts'
 import { Fault } from '../errors.ts'
 import { localRank } from './local-ranker.ts'
 import { constrainedTools, localTools } from './local-tools.ts'
+import { parseList, prepareList, spokenDish } from './meal-list.ts'
 import { nvidiaAction } from './nvidia.ts'
 import { continueRequest, explainMiss, rankAlternatives, similarBranch, type Candidate, type Preference } from './recovery.ts'
 import { withGenieTools, type CallTool } from '../mcp-client.ts'
@@ -53,6 +54,9 @@ const declines = new Set(['nahi', 'nahin', 'no', 'no thanks', 'decline', 'never 
 const fmt = (paiseAmount: number) => '₹' + (paiseAmount / 100).toFixed(2)
 
 const explanations: Record<string, string> = {
+  LIST_LIMIT: 'I can check up to eight dishes at once. Could you split the list into smaller groups?',
+  UNCLEAR_LIST: 'Could you repeat the list with a quantity before each dish? Your cart is unchanged.',
+  QUANTITY_LIMIT: 'Please choose between one and twenty of each dish.',
   EMPTY_CART: 'Your cart is empty. Which dish would you like to add?',
   ALLERGEN_CONFLICT: 'That dish contains an allergen you must avoid.',
   ALLERGEN_UNKNOWN: 'The allergen information is missing, so I cannot safely add it.',
@@ -109,6 +113,7 @@ function clearPending(c: Conversation) {
 }
 
 function clearSuggestions(c: Conversation) {
+  c.remaining = undefined
   c.recovery = undefined
   c.suggestions = undefined
   c.suggestions_expires_at = undefined
@@ -156,7 +161,7 @@ function previewReply(p: Preview, mixed: boolean): string {
     const fees = fmt(p.cart.fees_paise)
     const question = mixed
       ? 'Delivery '+fees+' mila kar total '+total+' hai. Sabhi demo orders ke liye “haan” boliye.'
-      : 'The total is '+total+', including '+fees+' for delivery. Say “yes” to place all simulated orders.'
+      : 'The total is '+total+', including '+fees+' for delivery. Type “yes” or say “yes place order” in voice chat to approve all simulated orders.'
     return [mixed ? 'Alag deliveries aayengi' : 'These deliveries will arrive separately',...lines,question,
       ...(p.requires_second_confirmation ? [mixed ? 'Do baar confirmation chahiye.' : 'You’ll need to confirm twice.'] : [])].join('\n')
   }
@@ -260,6 +265,11 @@ export async function runTurn(userId: string, session: string, input: unknown, e
         // 1. Deterministic server-side approval / decline boundary (never delegated to LLM).
         if (approve || reject) {
           const p = c.state.pending
+          if (!p && c.remaining) {
+            if (reject) clearSuggestions(c)
+            answer = reject ? 'Okay, your cart is unchanged.' : 'Say “add the rest” to review the available dishes first.'
+            return
+          }
           if (!p && (c.suggestions?.length || c.recovery)) {
             if (reject) {
               clearSuggestions(c)
@@ -368,6 +378,30 @@ export async function runTurn(userId: string, session: string, input: unknown, e
           return
         }
 
+        const rest = /^(?:please )?(?:add|order|review|get) (?:the )?(?:rest|remaining (?:items|dishes)|available (?:items|dishes))(?: please)?$/.test(command)
+        const remaining = c.remaining
+        c.remaining = undefined
+        if (rest && !remaining) {
+          answer = 'That list is no longer active. Which dishes should I check?'
+          return
+        }
+        const list = rest && remaining ? { ...remaining, suggest: false }
+          : /^make it /.test(command) ? undefined : parseList(text)
+        if (list) {
+          clearSuggestions(c)
+          const cart = await call('view_cart', {})
+          if (rest && remaining?.version !== cart.cart_version) throw new Fault('CART_CHANGED')
+          const result = await prepareList(list, rest ? '' : text, cart, call, emit)
+          if ('preview' in result) {
+            setPendingFromPreview(c, result.preview)
+            answer = previewReply(result.preview, mixed)
+          } else {
+            answer = result.answer
+            c.remaining = result.remaining
+          }
+          return
+        }
+
         // 3. Live LLM tool-calling agent path when a hosted or local model provider is configured.
         const llmConfig = /^(?:order|press order|place order|place my order|order now|order kar do|review cart|track order)$/.test(command) ? null : activeProvider()
         if (llmConfig) {
@@ -462,7 +496,7 @@ export async function runTurn(userId: string, session: string, input: unknown, e
         const removeMatch = /^(?:yes\s*,?\s*but\s+)?(?:remove|delete|drop)\s+(?:the\s+)?(.+)$/.exec(command)
         if (removeMatch) {
           clearSuggestions(c)
-          const target = removeMatch[1].replace(/\s+from\s+(?:my\s+|the\s+)?cart$/, '').trim()
+          const target = spokenDish(removeMatch[1].replace(/\s+from\s+(?:my\s+|the\s+)?cart$/, '').trim())
           const matches = cart.items.filter(d => d.name.toLowerCase().includes(target))
           if (matches.length !== 1) {
             answer = cart.items.length
@@ -487,7 +521,7 @@ export async function runTurn(userId: string, session: string, input: unknown, e
         const namedQty = /^(?:make (?:the )?|change (?:the )?)(.+?) (?:to )?(one|two|three|four|five|six|seven|eight|nine|ten|\d+)$/.exec(command)
         if ((qty || namedQty) && !recovery) {
           clearSuggestions(c)
-          const matching = qty ? cart.items : cart.items.filter(d=>d.name.toLowerCase().includes(namedQty![1]))
+          const matching = qty ? cart.items : cart.items.filter(d=>d.name.toLowerCase().includes(spokenDish(namedQty![1])))
           if (matching.length !== 1) {
             answer = 'Which dish would you like to change the quantity of?'
             return

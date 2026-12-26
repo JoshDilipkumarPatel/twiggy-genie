@@ -17,6 +17,7 @@ function Deliveries({cart}:{cart:Cart}) {
     <strong>{cart.deliveries.length} separate deliveries</strong>
     {cart.deliveries.map(d=><div key={d.restaurant_id}>
       <div className="spread"><strong>{d.restaurant_name}</strong><strong>{amount(d.total_paise)}</strong></div>
+      <div>{cart.items.filter(i=>d.dish_ids.includes(i.dish_id)).map(i=>i.quantity+' × '+i.name).join(', ')}</div>
       <small>{d.eta_minutes} min · Includes {amount(d.fees_paise)} delivery</small>
     </div>)}
   </div>

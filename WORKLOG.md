@@ -71,5 +71,11 @@
 - Consolidated speech controls into voice chat and tested the two-delivery flow with simulated browser speech and live NVIDIA inference.
 - Preferred eligible restaurants already in the cart, added an explicit choice when the named restaurant lacks a requested dish, and enabled cross-restaurant search for guests. Split delivery tests into a separate server instance to avoid exhausting the shared test client's rate limit.
 
+## Spoken lists and combined checkout
+
+- Verified that an utterance split over two recognition results creates three distinct dish lines, two delivery estimates and one combined quote. A live NVIDIA run used the extraction tool. A separate HTTPS demo tested the offline path. Both Chrome runs simulated recognition and playback.
+- Verified that excluded items leave the original cart unchanged. “Add the rest” checks eligibility again and requires a new review.
+- A parallel integration run hit database connection timeouts. Running the test files sequentially resolved them without changing the checks.
+
 ## AI Assistance Disclosure
 AI coding assistants were used during architecture drafting, implementation, code review, and automated test generation. All architectural decisions, safety invariants, catalog audits, and final verification outputs were reviewed and verified by running local typecheck, build, unit/official integration tests, proxy checks, 40-intent evaluation, and Playwright browser tests directly against PostgreSQL.
