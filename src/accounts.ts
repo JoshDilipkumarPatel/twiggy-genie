@@ -7,8 +7,19 @@ import { Fault } from './errors.ts'
 import { normalizeAllergens, paise } from './policy.ts'
 
 const diet = z
-  .enum(['veg', 'vegetarian', 'jain', 'eggetarian', 'nonveg', 'non-veg'])
-  .transform(s => (s === 'non-veg' ? 'nonveg' : s === 'vegetarian' ? 'veg' : s))
+  .string()
+  .trim()
+  .transform(s => s.toLowerCase().replace(/[\s_-]+/g, '-'))
+  .pipe(z.enum(['veg', 'vegetarian', 'jain', 'eggetarian', 'egg', 'nonveg', 'non-veg', 'non-vegetarian']))
+  .transform(s =>
+    s === 'non-veg' || s === 'non-vegetarian'
+      ? 'nonveg'
+      : s === 'vegetarian'
+        ? 'veg'
+        : s === 'egg'
+          ? 'eggetarian'
+          : s
+  )
 
 export const city = z
   .string()
@@ -30,20 +41,27 @@ export const city = z
     return result
   })
 
+const address = z.string().trim().min(3).max(240).regex(/^[^\p{Cc}\p{Cf}]+$/u)
+
 export const evalProfile = z.strictObject({
   city,
   diet,
-  allergens: z.array(z.string().trim().min(1).max(48)).max(24).default([]),
-  budget: z.number().positive().max(100_000).default(500),
+  allergens: z.array(z.string().trim().min(1).max(48)).max(24).nullish().transform(v => v ?? []),
+  budget: z.number().positive().max(100_000).nullish().transform(v => v ?? 100_000),
+  address: address.optional(),
+  latitude: z.number().min(-90).max(90).optional(),
+  longitude: z.number().min(-180).max(180).optional(),
 })
 
-const address = z.string().trim().min(3).max(240).regex(/^[^\p{Cc}\p{Cf}]+$/u)
-
-export const memberProfile = evalProfile.extend({
+export const memberProfile = z.strictObject({
+  city,
+  diet,
+  allergens: z.array(z.string().trim().min(1).max(48)).max(24).default([]),
+  budget: z.number().positive().max(100_000),
   address,
   latitude: z.number().min(-90).max(90),
   longitude: z.number().min(-180).max(180),
-  remember: z.boolean().default(false),
+  remember: z.boolean().default(true),
 })
 
 const loginFields = z.strictObject({
@@ -56,8 +74,8 @@ export const registration = loginFields.extend({ profile: memberProfile })
 type ProfileInput = {
   city: string
   diet: string
-  allergens?: string[]
-  budget?: number
+  allergens?: string[] | null
+  budget?: number | null
   address?: string
   latitude?: number
   longitude?: number
@@ -70,21 +88,24 @@ function profileValues(input: ProfileInput) {
     diet: input.diet,
     allergens: input.allergens,
     budget: input.budget,
+    address: input.address,
+    latitude: input.latitude,
+    longitude: input.longitude,
   })
   const [lat, lon] = cities[parsed.city]
-  const { latitude = lat, longitude = lon } = input
+  const { latitude = lat, longitude = lon } = parsed
   if (Math.abs(latitude - lat) > 0.5 || Math.abs(longitude - lon) > 0.5) {
     throw new Fault('OUTSIDE_CITY')
   }
   return [
     parsed.city,
-    input.address ? address.parse(input.address) : 'Synthetic eval location, ' + parsed.city,
+    parsed.address ? address.parse(parsed.address) : 'Synthetic eval location, ' + parsed.city,
     latitude,
     longitude,
     parsed.diet,
     normalizeAllergens(parsed.allergens),
     paise(parsed.budget),
-    input.remember ?? false,
+    input.remember ?? true,
   ]
 }
 
@@ -244,6 +265,10 @@ export function onSessionRevoked(rawToken: string, listener: () => void) {
 }
 
 export async function issue(userId: string, audience: Audience, parent?: string) {
+  return issueWithParentHash(userId, audience, parent && tokenDigest(parent))
+}
+
+export async function issueWithParentHash(userId: string, audience: Audience, parentHash?: string) {
   const token = randomBytes(32).toString('base64url')
   const ttl = { web: 8 * 3600, mcp: 3600, assistant: 3600, genie: 60 }[audience]
   const result = await pool.query(
@@ -258,7 +283,7 @@ export async function issue(userId: string, audience: Audience, parent?: string)
               AND p.audience = 'web' AND p.revoked_at IS NULL AND p.expires_at > clock_timestamp()
           )))
         AND (expires_at IS NULL OR expires_at > now())`,
-    [tokenDigest(token), userId, audience, ttl, parent && tokenDigest(parent)]
+    [tokenDigest(token), userId, audience, ttl, parentHash]
   )
   if (!result.rowCount) throw new Fault('FORBIDDEN', 403)
   return token
@@ -296,6 +321,7 @@ export async function disconnectAssistants(userId: string) {
 
 export async function cleanup() {
   await pool.query('DELETE FROM credentials WHERE expires_at <= now() OR revoked_at IS NOT NULL')
+  await pool.query('DELETE FROM oauth_codes WHERE expires_at <= now() OR used_at IS NOT NULL')
   await pool.query("DELETE FROM users WHERE kind = 'eval' AND expires_at <= now()")
   await pool.query("DELETE FROM request_keys WHERE created_at < now() - interval '24 hours'")
   await pool.query(`

@@ -1,3 +1,4 @@
+import './env.ts'
 import { once } from 'node:events'
 import type { Server } from 'node:http'
 import express from 'express'
@@ -7,6 +8,8 @@ import { catalogOrigin } from './data/config.ts'
 import { pool } from './db.ts'
 import { genieRoutes } from './genie/routes.ts'
 import { registerMcp } from './mcp.ts'
+import { renderPrometheusMetrics } from './metrics.ts'
+import { startRealtimeListener } from './realtime.ts'
 import { baseApp, errors, origin, port, webRoutes } from './web-auth.ts'
 
 function logBackgroundError(task: string, error: unknown) {
@@ -34,12 +37,16 @@ export async function startServer(reserved?: Server) {
     )
     res.status(rowCount ? 200 : 503).json({ ready: !!rowCount })
   })
+  app.get('/metrics', (_req, res) => {
+    res.set('Content-Type', 'text/plain; version=0.0.4; charset=utf-8').send(renderPrometheusMetrics())
+  })
   registerMcp(app)
   const web = webRoutes()
   web.use(genieRoutes())
   app.use('/api', web)
   app.use(express.static('dist'))
   app.use(errors)
+  const realtime = await startRealtimeListener()
 
   const external = process.env.TWIGGY_BIND_ALL === '1'
   if (external && process.env.NODE_ENV !== 'production') {
@@ -55,8 +62,9 @@ export async function startServer(reserved?: Server) {
   } else {
     await once(server, 'listening')
   }
-  server.requestTimeout = 15_000
-  server.headersTimeout = 10_000
+  server.keepAliveTimeout = 65_000
+  server.headersTimeout = 66_000
+  server.requestTimeout = 30_000
 
   let busy = false
   const simulation = setInterval(async () => {
@@ -78,6 +86,7 @@ export async function startServer(reserved?: Server) {
   server.once('close', () => {
     clearInterval(simulation)
     clearInterval(expiry)
+    void realtime.stop()
   })
   return server
 }

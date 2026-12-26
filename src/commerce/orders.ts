@@ -1,7 +1,7 @@
-import { EventEmitter } from 'node:events'
 import type { PoolClient } from 'pg'
 import { pool, tx } from '../db.ts'
 import { Fault } from '../errors.ts'
+import { publishRealtime, subscribeRealtime } from '../realtime.ts'
 import { digest } from './cart.ts'
 import type { Order } from './schemas.ts'
 
@@ -10,21 +10,20 @@ type Schedule = Pick<Order, 'order_id' | 'status' | 'eta_minutes'> & {
   user_id?: string
   next_transition_at: Date | null
 }
-type Row = Schedule & Pick<Order, 'total_paise' | 'restaurant_id' | 'restaurant_name'> & { placed_at: Date }
-
-const orderBus = new EventEmitter()
-orderBus.setMaxListeners(0)
+// Snapshot the purchased lines, never the current menu or the user's next cart.
+// The correlated aggregate keeps order events and items from multiplying each other.
+const lineSummary = `o.fees_paise, o.kitchen_note, (
+  SELECT COALESCE(json_agg(json_build_object('name',i.name,'quantity',i.quantity,'price_paise',i.price_paise)
+    ORDER BY i.dish_id), '[]'::json) FROM order_items i WHERE i.order_id=o.order_id
+) AS items`
+type Row = { kitchen_note?:string | null } & Required<Pick<Order,'fees_paise'|'items'>> & Schedule & Pick<Order, 'total_paise' | 'restaurant_id' | 'restaurant_name'> & { placed_at: Date }
 
 export function notifyOrderChange(userId: string) {
-  orderBus.emit('user:' + userId)
+  publishRealtime({ kind: 'order', userId })
 }
 
 export function onUserOrderChange(userId: string, listener: () => void) {
-  const channel = 'user:' + userId
-  orderBus.on(channel, listener)
-  return () => {
-    orderBus.off(channel, listener)
-  }
+  return subscribeRealtime('order', userId, () => listener())
 }
 
 async function transition(db: PoolClient, row: Schedule, status: Order['status'], at: Date) {
@@ -114,7 +113,7 @@ export async function listUserOrders(userId: string): Promise<Order[]> {
     Row & { history: Array<{ status: Order['status']; occurred_at: string }> }
   >(
     `SELECT o.order_id, o.status, o.total_paise, o.eta_minutes,
-            o.restaurant_id, o.restaurant_name, o.placed_at,
+            o.restaurant_id, o.restaurant_name, o.placed_at, ${lineSummary},
             COALESCE(
               json_agg(
                 json_build_object('status', e.status, 'occurred_at', e.occurred_at)
@@ -132,6 +131,7 @@ export async function listUserOrders(userId: string): Promise<Order[]> {
   )
   return rows.map(row => ({
     order_id: row.order_id,
+    ...(row.kitchen_note && {kitchen_note:row.kitchen_note}), items: row.items, fees_paise: row.fees_paise,
     status: row.status,
     total_paise: Number(row.total_paise),
     total_inr: Number(row.total_paise) / 100,
@@ -154,8 +154,8 @@ export async function getOrder(
   key?: string
 ): Promise<Order> {
   const { rows: [row] } = await db.query<Row>(
-    `SELECT order_id, status, total_paise, eta_minutes, restaurant_id, restaurant_name, placed_at, next_transition_at
-       FROM orders
+    `SELECT order_id, status, total_paise, eta_minutes, restaurant_id, restaurant_name, placed_at, next_transition_at, ${lineSummary}
+       FROM orders o
       WHERE user_id = $1 AND order_id = $2
         FOR UPDATE`,
     [userId, orderId]
@@ -191,6 +191,7 @@ export async function getOrder(
   )
   return {
     order_id: row.order_id,
+    ...(row.kitchen_note && {kitchen_note:row.kitchen_note}), items: row.items, fees_paise: row.fees_paise,
     status: row.status,
     total_paise: row.total_paise,
     total_inr: row.total_paise / 100,
@@ -204,19 +205,19 @@ export async function getOrder(
 
 // Read-only single-order lookup (catches up due transitions only if needed, avoiding unnecessary row locks on terminal orders).
 export async function trackOrderReadOnly(userId: string, orderId: string): Promise<Order> {
-  const { rows: [meta] } = await pool.query<{ next_transition_at: Date | null }>(
-    'SELECT next_transition_at FROM orders WHERE user_id = $1 AND order_id = $2',
+  const { rows: [meta] } = await pool.query<{ due: boolean }>(
+    'SELECT (next_transition_at IS NOT NULL AND next_transition_at <= clock_timestamp()) AS due FROM orders WHERE user_id = $1 AND order_id = $2',
     [userId, orderId]
   )
   if (!meta) throw new Fault('ORDER_NOT_FOUND', 404)
-  if (meta.next_transition_at && meta.next_transition_at.getTime() <= Date.now()) {
+  if (meta.due) {
     return tx(db => getOrder(db, userId, orderId))
   }
   const { rows: [row] } = await pool.query<
     Row & { history: Array<{ status: Order['status']; occurred_at: string }> }
   >(
     `SELECT o.order_id, o.status, o.total_paise, o.eta_minutes,
-            o.restaurant_id, o.restaurant_name, o.placed_at,
+            o.restaurant_id, o.restaurant_name, o.placed_at, ${lineSummary},
             COALESCE(
               json_agg(
                 json_build_object('status', e.status, 'occurred_at', e.occurred_at)
@@ -233,6 +234,7 @@ export async function trackOrderReadOnly(userId: string, orderId: string): Promi
   if (!row) throw new Fault('ORDER_NOT_FOUND', 404)
   return {
     order_id: row.order_id,
+    ...(row.kitchen_note && {kitchen_note:row.kitchen_note}), items: row.items, fees_paise: row.fees_paise,
     status: row.status,
     total_paise: Number(row.total_paise),
     total_inr: Number(row.total_paise) / 100,

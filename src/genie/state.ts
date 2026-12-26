@@ -13,7 +13,48 @@ export type Trace = {
   ms: number
   ok: boolean
   code?: string
+  args?: Record<string, unknown>
+  badge?: string
   search?: { query?: string; count: number; max_eta_minutes?: number; max_price_inr?: number }
+}
+
+export type Usual = {
+  restaurant_id: string
+  restaurant_name: string
+  dish_id: string
+  dish_name: string
+  quantity: number
+  order_count: number
+}
+
+export type DishCard = {
+  suggestion_id?: string
+  dish_id: string
+  restaurant_id: string
+  name: string
+  restaurant_name: string
+  cuisine: string
+  diet: 'veg' | 'eggetarian' | 'nonveg'
+  jain_friendly: boolean
+  spice_level: 'mild' | 'medium' | 'hot'
+  spice_score?: number | null
+  allergens: string[] | null
+  rating: number
+  price_paise: number
+  total_paise: number
+  eta_minutes: number
+  index: number
+}
+
+export type ShieldNotice = {
+  kind: 'prompt_injection'
+  reason: string
+}
+
+export type QuickAction = {
+  label: string
+  send: string
+  kind?: 'primary' | 'secondary'
 }
 
 type Message = {
@@ -21,6 +62,10 @@ type Message = {
   role: 'user' | 'assistant'
   text: string
   trace: Trace[]
+  friendSearch?: string
+  cards?: DishCard[]
+  shield?: ShieldNotice
+  actions?: QuickAction[]
 }
 
 export type Pending = {
@@ -36,9 +81,11 @@ export type ChatState = {
   pending: Pending | null
   order: Order | null
   memory: boolean
+  usual?: Usual | null
 }
 
 export type Suggestion = {
+  id?: string
   dish_id: string
   restaurant_id: string
   name: string
@@ -47,7 +94,7 @@ export type Suggestion = {
   eta_minutes: number
   quantity: number
   caps: {
-    diet?: 'jain' | 'veg' | 'eggetarian' | 'nonveg' | 'non-veg' | 'vegetarian'
+    diet?: 'jain' | 'veg' | 'eggetarian' | 'egg' | 'nonveg' | 'non-veg' | 'non_veg' | 'vegetarian'
     exclude_allergens?: string[]
     max_total_inr?: number
     max_eta_minutes?: number
@@ -104,8 +151,8 @@ function seal(userId: string, session: string, chat: Conversation) {
     pending: chat.state.pending,
     confirmation: chat.confirmation,
     suggestions,
-    remaining: chat.remaining,
     recovery: chat.recovery,
+    remaining: chat.remaining,
     policy: chat.policy,
   })
   return Buffer.concat([iv, cipher.update(body, 'utf8'), cipher.final(), cipher.getAuthTag()])
@@ -121,8 +168,8 @@ function unseal(userId: string, session: string, bytes: Buffer | null) {
       pending: Pending | null
       confirmation?: string
       suggestions?: SealedSuggestions | Suggestion[]
-      remaining?: Conversation['remaining']
       recovery?: Conversation['recovery']
+      remaining?: Conversation['remaining']
       policy: number
     }
   } catch {
@@ -161,6 +208,7 @@ export async function load(userId: string, session: string): Promise<Conversatio
   const remainingExpired = !!saved?.remaining && (
     Date.parse(saved.remaining.expiresAt) <= Date.now() || saved.remaining.version !== (row.cart_version ?? 0)
   )
+  const savedUsual = row.remember ? await usual(userId) : undefined
   return {
     remaining: !policyChanged && !remainingExpired ? saved?.remaining : undefined,
     recovery: policyChanged || expired ? undefined : recovery,
@@ -169,6 +217,7 @@ export async function load(userId: string, session: string): Promise<Conversatio
       pending,
       order: row.last_order,
       memory: row.remember,
+      usual: savedUsual ?? null,
     },
     confirmation: saved?.confirmation,
     suggestions,
@@ -212,15 +261,21 @@ export async function remember(userId: string, value: boolean) {
 
 // Only structured IDs from delivered history. The live MCP menu must still
 // contain this item under the current policy before we can suggest it again.
-export async function usual(userId: string) {
-  const result = await pool.query<{ restaurant_id: string; dish_id: string }>(`
-    SELECT o.restaurant_id, i.dish_id
+export async function usual(userId: string, restaurantQuery?: string): Promise<Usual | undefined> {
+  const filter = restaurantQuery?.trim()
+  const params: unknown[] = filter ? [userId, `%${filter.toLowerCase()}%`] : [userId]
+  const whereRestaurant = filter ? 'AND lower(r.name) LIKE $2' : ''
+  const result = await pool.query<Usual>(`
+    SELECT o.restaurant_id, r.name AS restaurant_name, i.dish_id, d.name AS dish_name,
+           max(i.quantity)::int AS quantity, count(*)::int AS order_count
       FROM orders o
       JOIN order_items i USING (order_id)
-      JOIN profiles p USING (user_id)
-     WHERE o.user_id = $1 AND p.remember AND o.status = 'DELIVERED'
-     GROUP BY o.restaurant_id, i.dish_id
+      JOIN restaurants r ON r.restaurant_id = o.restaurant_id
+      JOIN dishes d ON d.dish_id = i.dish_id
+      JOIN profiles p ON p.user_id = o.user_id
+     WHERE o.user_id = $1 AND p.remember AND o.status = 'DELIVERED' ${whereRestaurant}
+     GROUP BY o.restaurant_id, r.name, i.dish_id, d.name
      ORDER BY count(*) DESC, max(o.placed_at) DESC, i.dish_id
-     LIMIT 1`, [userId])
+     LIMIT 1`, params)
   return result.rows[0]
 }

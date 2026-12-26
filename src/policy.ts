@@ -8,19 +8,20 @@ export {
 } from './policy-constants.ts'
 
 const aliases: Record<string, string[]> = {
-  milk: ['dairy', 'lactose', 'milk products', 'paneer', 'ghee', 'butter', 'whey', 'casein'],
+  milk: ['dairy', 'dairy products', 'lactose', 'milk products', 'milk product', 'paneer', 'ghee', 'butter', 'whey', 'casein'],
   peanut: ['peanuts', 'groundnut', 'groundnuts', 'ground nut', 'ground nuts', 'moongfali', 'mungfali'],
-  tree_nut: ['tree nut', 'tree nuts', 'tree_nuts', 'cashews', 'cashew', 'kaju', 'almond', 'almonds',
-    'walnuts', 'walnut', 'pistachio', 'pistachios', 'hazelnut', 'pecan', 'badam'],
-  egg: ['eggs'], soy: ['soya', 'soybeans', 'soybean'], wheat: ['atta', 'maida'],
+  tree_nut: ['tree nut', 'tree nuts', 'treenut', 'treenuts', 'cashews', 'cashew', 'kaju', 'almond', 'almonds',
+    'walnuts', 'walnut', 'pistachio', 'pistachios', 'hazelnut', 'hazelnuts', 'pecan', 'pecans',
+    'macadamia', 'macadamias', 'brazil nut', 'pine nut', 'pine nuts', 'badam'],
+  egg: ['eggs'], soy: ['soya', 'soybeans', 'soybean', 'soy bean', 'soy beans', 'soya bean', 'soya beans'], wheat: ['atta', 'maida'],
   gluten: [], sesame: ['til', 'sesame seeds'], mustard: ['rai'], fish: [],
-  shellfish: ['prawn', 'prawns', 'shrimp', 'crab', 'lobster', 'crustaceans']
+  shellfish: ['shell fish', 'prawn', 'prawns', 'shrimp', 'shrimps', 'crab', 'crabs', 'lobster', 'lobsters', 'crustacean', 'crustaceans']
 }
 
 export function normalizeAllergens(values: string[]) {
   const result = new Set<string>()
   for (const raw of values) {
-    const value = raw.normalize('NFKC').trim().toLowerCase().replace(/[ -]+/g, ' ')
+    const value = raw.normalize('NFKC').trim().toLowerCase().replace(/[ _-]+/g, ' ')
     if (['nut', 'nuts'].includes(value)) {
       result.add('peanut')
       result.add('tree_nut')
@@ -28,7 +29,7 @@ export function normalizeAllergens(values: string[]) {
       result.add('fish')
       result.add('shellfish')
     } else {
-      const match = Object.keys(aliases).find(k => k === value || aliases[k].includes(value))
+      const match = Object.keys(aliases).find(k => k === value || k.replaceAll('_', ' ') === value || aliases[k].includes(value))
       if (!match) throw new Fault('UNKNOWN_ALLERGEN')
       result.add(match)
     }

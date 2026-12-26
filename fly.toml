@@ -1,0 +1,31 @@
+# Fly.io single-replica configuration for Twiggy Genie.
+# Before first deploy:
+#   fly secrets set PUBLIC_ORIGIN=https://<your-app>.fly.dev DATABASE_URL=postgres://...
+# Run one-time catalog setup with TWIGGY_OFFICIAL_ZIP mounted read-only:
+#   node src/setup.ts
+app = "twiggy-genie"
+primary_region = "bom"
+
+[build]
+  dockerfile = "Dockerfile"
+
+[env]
+  NODE_ENV = "production"
+  TWIGGY_BIND_ALL = "1"
+  TRUST_PROXY = "1"
+  PORT = "4317"
+  GENIE_PROVIDER = "offline"
+
+[http_service]
+  internal_port = 4317
+  force_https = true
+  auto_stop_machines = "off"
+  auto_start_machines = true
+  min_machines_running = 1
+
+  [[http_service.checks]]
+    grace_period = "20s"
+    interval = "30s"
+    method = "GET"
+    path = "/ready"
+    timeout = "5s"

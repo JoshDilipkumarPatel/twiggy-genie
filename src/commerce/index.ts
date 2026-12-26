@@ -1,6 +1,7 @@
 import type { z } from 'zod'
 import { pool, tx } from '../db.ts'
 import { Fault } from '../errors.ts'
+import { recordToolCall } from '../metrics.ts'
 import { editCart, expectVersion, lockCart, quote, quoteReadOnly, readContext, reset } from './cart.ts'
 import { discover } from './catalog.ts'
 import { place, preview } from './checkout.ts'
@@ -11,9 +12,37 @@ export { inputs, outputs } from './schemas.ts'
 export type { Cart, Channel, Dish, Order, Preview, ToolName } from './schemas.ts'
 export { advanceOrders, listUserOrders } from './orders.ts'
 
+const REQUIRED_NON_EMPTY_FIELDS = new Set(['confirmation_id', 'order_id', 'restaurant_id'])
+
+function normalizeToolArgs(name: ToolName, args: unknown): unknown {
+  if (!args || typeof args !== 'object' || Array.isArray(args)) return args
+  const shape = inputs[name].shape as Record<string, z.ZodTypeAny>
+  const normalized: Record<string, unknown> = { ...(args as Record<string, unknown>) }
+  for (const [k, v] of Object.entries(normalized)) {
+    if (!Object.hasOwn(shape, k)) continue
+    if (v === null || (typeof v === 'string' && v.trim() === '')) {
+      if (!REQUIRED_NON_EMPTY_FIELDS.has(k)) delete normalized[k]
+      continue
+    }
+    if (k === 'diet' && typeof v === 'string') {
+      const cleaned = v.trim().toLowerCase().replace(/\s+/g, '_')
+      normalized[k] = cleaned === 'non_vegetarian' || cleaned === 'non-vegetarian' ? 'non-veg' : cleaned
+    } else if ((k === 'spice' || k === 'spice_level') && typeof v === 'string') {
+      normalized[k] = v.trim().toLowerCase()
+    }
+  }
+  return normalized
+}
+
 function parse<T extends ToolName>(name: T, args: unknown) {
-  const result = inputs[name].safeParse(args)
-  if (!result.success) throw new Fault('INVALID_ARGUMENTS')
+  const result = inputs[name].safeParse(normalizeToolArgs(name, args))
+  if (!result.success) {
+    const invalid_fields = result.error.issues
+      .map(i => (i.path.length ? i.path.join('.') : i.code))
+      .slice(0, 5)
+      .join(', ')
+    throw new Fault('INVALID_ARGUMENTS', 400, invalid_fields ? { invalid_fields } : undefined)
+  }
   return result.data as z.infer<(typeof inputs)[T]>
 }
 
@@ -30,6 +59,24 @@ export async function runTool(
   channel: Channel = 'external'
 ) {
   if (!Object.hasOwn(inputs, name)) throw new Fault('UNKNOWN_TOOL', 404)
+  const started = performance.now()
+  const source = channel === 'genie' ? 'genie' : 'mcp'
+  try {
+    const out = await executeTool(userId, name, args, channel)
+    recordToolCall(userId, source, name, performance.now() - started, true)
+    return out
+  } catch (err) {
+    recordToolCall(userId, source, name, performance.now() - started, false, err instanceof Fault ? err.code : 'SERVICE_ERROR')
+    throw err
+  }
+}
+
+async function executeTool(
+  userId: string,
+  name: ToolName,
+  args: unknown,
+  channel: Channel
+) {
 
   // Read-only tools avoid FOR UPDATE row locks and lazy cart inserts.
   if (name === 'search_restaurants') {

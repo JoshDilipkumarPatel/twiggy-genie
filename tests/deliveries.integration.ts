@@ -63,6 +63,16 @@ test('Two restaurants, one review, independent deliveries and cancellation',asyn
     const reviewed=await a.turn({text:'press order'})
     const placed=await a.turn({text:'yes',pending_id:reviewed.pending.id})
     assert.equal(placed.order.additional_orders.length,1)
+    const history=await (await a.request('orders')).json()
+    for (const order of [placed.order,...placed.order.additional_orders]) {
+      const delivery=reviewed.pending.cart.deliveries.find((d:{restaurant_id:string})=>d.restaurant_id===order.restaurant_id)
+      const expected=reviewed.pending.cart.items.filter((i:{dish_id:string})=>delivery.dish_ids.includes(i.dish_id))
+        .map(({name,quantity,price_paise}:{name:string,quantity:number,price_paise:number})=>({name,quantity,price_paise}))
+      assert.deepEqual(order.items,expected)
+      assert.equal(order.fees_paise,2000)
+      assert.deepEqual(history.find((o:{order_id:string})=>o.order_id===order.order_id).items,expected)
+      assert.deepEqual((await (await a.request('orders/'+order.order_id)).json()).items,expected)
+    }
     assert.equal(placed.order.total_paise+placed.order.additional_orders[0].total_paise,reviewed.pending.cart.total_paise)
     assert.equal((await a.orders()).length,2)
     const unclear=await a.turn({text:'cancel order'})

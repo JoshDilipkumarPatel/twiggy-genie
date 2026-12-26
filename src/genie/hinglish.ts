@@ -1,15 +1,23 @@
 // Only complete commands can edit a cart. Consent is checked on the original input.
-const quantities: Record<string,string> = {ek:'one',do:'two',teen:'three',chaar:'four',paanch:'five'}
+const quantities: Record<string,string> = {
+  ek:'one', do:'two', teen:'three', chaar:'four', paanch:'five',
+  chheh:'six', che:'six', saat:'seven', aath:'eight', nau:'nine', das:'ten',
+}
 export function commandFor(text:string) {
-  if (/^(?:please )?(?:can you |could you )?(?:make (?:that|it)|change (?:that|it) to) (?:two|three|four|five|one|\d+)(?: instead| please)?$/.test(text)) {
-    return text.replace(/^.* (one|two|three|four|five|\d+)(?: instead| please)?$/, 'make it $1')
+  if (/^(?:please )?(?:can you |could you )?(?:double it|make it double)(?: please)?$/.test(text)) return 'double it'
+  if (/^(?:please )?(?:add one more|one more)(?: please)?$/.test(text)) return 'add one more'
+  if (/^(?:please )?(?:can you |could you )?(?:make (?:that|it)|change (?:that|it) to) (?:one|two|three|four|five|six|seven|eight|nine|ten|\d+)(?: instead| please)?$/.test(text)) {
+    return text.replace(/^.* (one|two|three|four|five|six|seven|eight|nine|ten|\d+)(?: instead| please)?$/, 'make it $1')
   }
   if (/^(?:show me my cart|what is in my cart|review my basket|cart mein kya hai)$/.test(text)) return 'review cart'
   if (/^(?:where are my orders|track (?:my )?(?:orders|deliveries)|where is my food)$/.test(text)) return 'track order'
-  const qty = /^(?:haan,? (?:lekin|par) )?(?:isko )?(ek|do|teen|chaar|paanch|\d+) kar do$/.exec(text)
+  const qty = /^(?:haan,? (?:lekin|par) )?(?:isko )?(ek|do|teen|chaar|paanch|chheh|che|saat|aath|nau|das|\d+) kar do$/.exec(text)
   if (qty) return 'make it ' + (quantities[qty[1]] ?? qty[1])
   const option = /^option ([123]) (?:add karo|le lo|kar do)$/.exec(text)
   if (option) return 'add option ' + option[1]
+  const removeHindi = /^(?:please )?(.+?) (?:hata do|nikal do)$/.exec(text)
+  if (removeHindi) return 'remove ' + removeHindi[1]
+  if (/^(?:mera )?usual (?:order kar do|order karo|mangwa do|mangao|lao)$/.test(text)) return 'order my usual'
   if (/^(?:mera )?cart dikhao$/.test(text)) return 'review cart'
   if (/^(?:mera )?order (?:kahan hai|track karo)$/.test(text)) return 'track order'
   if (/^(?:mera )?order cancel (?:karo|kar do)$/.test(text)) return 'cancel order'
@@ -18,7 +26,7 @@ export function commandFor(text:string) {
 }
 
 export function usesHinglish(text:string) {
-  return /\b(?:kuch|bhi|dusre|alag|mujhe|mera|dikhao|batao|sujhao|karo|kar do|haan|nahi|nahin|chahiye|teekha|tikha|ke andar|bina|moongfali|kahan hai)\b/i.test(text)
+  return /\b(?:kuch|bhi|dusre|alag|mujhe|mera|dikhao|batao|sujhao|karo|kar do|haan|nahi|nahin|chahiye|teekha|tikha|ke andar|bina|moongfali|kahan hai|namaste|shukriya|kitna|lao|mangao|meetha|mithai|nashta|khana|halka|sasta|jaldi|mausam|barish|garmi|thandi)\b/i.test(text)
 }
 
 const replies = new Map([
@@ -29,8 +37,8 @@ const replies = new Map([
   ['Which cart item should I replace?', 'Cart mein kaunsi dish badalni hai?'],
   ['Which order would you like to track?', 'Kaunsa order track karna hai?'],
   ['Which order do you want to cancel?', 'Kaunsa order cancel karna hai?'],
-  ['Confirm cancellation of this simulated order?', 'Ye demo order cancel karna hai? Confirm karne ke liye “haan” boliye.'],
-  ['Simulated order cancelled.', 'Demo order cancel ho gaya.'],
+  ['Confirm cancellation of this order?', 'Ye order cancel karna hai? Confirm karne ke liye “haan” boliye.'],
+  ['Order cancelled.', 'Order cancel ho gaya.'],
   ['Cancellation declined. Your order is unchanged.', 'Theek hai, order cancel nahi hua.'],
   ['Declined. No order was placed.', 'Theek hai, order place nahi hua.'],
   ['No matching review is active. Ask me to review your cart.', 'Abhi valid review nahi hai. “Cart dikhao” likhiye.'],
@@ -48,8 +56,8 @@ export function replyInHinglish(answer:string) {
     const heading = lines[0].includes('nothing added') ? 'Abhi cart mein kuch add nahi hua.' : 'Aapka cart nahi badla.'
     return [heading + ' Ye options hain', ...lines.slice(1,-1), 'Review ke liye option chuniye, jaise “option 1 add karo”.'].join('\n')
   }
-  if (answer.startsWith('Simulated order placed successfully: ')) {
-    return answer.replace('Simulated order placed successfully: ', 'Demo order place ho gaya! ').replace(/Track it live\.$/, 'Live status dekh sakte hain.')
+  if (answer.startsWith('Order placed: ')) {
+    return answer.replace('Order placed: ', 'Order place ho gaya! ').replace(/Track it live\.$/, 'Live status dekh sakte hain.')
   }
   if (answer.startsWith('Your order is ')) return answer.replace('Your order is ', 'Aapka order abhi ').slice(0,-1) + ' hai.'
   return replies.get(answer) ?? answer

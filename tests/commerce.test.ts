@@ -307,3 +307,50 @@ test('delayed simulator cannot extend cancellation window and recovers all misse
   assert.ok(done.history.every((e, index) => Date.parse(e.occurred_at) === Date.parse(done.placed_at) + index * eta_minutes * 1000))
   await denied(runTool(u, 'cancel_order', { order_id }), 'CANCEL_TOO_LATE')
 })
+
+test('restaurant sorting, cross-city get_menu, spice/eta aliases, split-cart swap, and remove cap reset', async t => {
+  const u = await account(t, { budget: 5000 })
+  const byPrice = await runTool(u, 'search_restaurants', { sort_by: 'price', limit: 10 })
+  assert.ok(byPrice.restaurants.length >= 2)
+  for (let i = 1; i < byPrice.restaurants.length; i++) {
+    assert.ok(byPrice.restaurants[i].dishes[0].total_paise >= byPrice.restaurants[i - 1].dishes[0].total_paise)
+  }
+  const byRating = await runTool(u, 'search_restaurants', { sort_by: 'rating', limit: 10 })
+  assert.ok(byRating.restaurants.length >= 2)
+  for (let i = 1; i < byRating.restaurants.length; i++) {
+    assert.ok(byRating.restaurants[i].rating <= byRating.restaurants[i - 1].rating)
+  }
+
+  const otherCity = (await pool.query<{ restaurant_id: string }>(
+    "SELECT restaurant_id FROM restaurants WHERE city <> 'Bengaluru' LIMIT 1"
+  )).rows[0]
+  assert.ok(otherCity)
+  await denied(runTool(u, 'get_menu', { restaurant_id: otherCity.restaurant_id }), 'OUTSIDE_CITY')
+
+  const hotNum = await runTool(u, 'search_restaurants', { spice_level: 4, max_eta: 60, limit: 5 })
+  const hotStr = await runTool(u, 'search_restaurants', { spice: 'spicy', max_eta_minutes: 60, limit: 5 })
+  assert.deepEqual(hotNum, hotStr)
+  await denied(runTool(u, 'search_restaurants', { spice: 'mild', spice_level: 5 }), 'CONFLICTING_CAPS')
+  await denied(runTool(u, 'search_restaurants', { max_eta: 20, max_eta_minutes: 30 }), 'CONFLICTING_CAPS')
+
+  // Split-cart same-kitchen swap must succeed without allow_split: true.
+  await add(u, 'D0001', { max_total: 2000 })
+  await add(u, 'D0026', { allow_split: true })
+  const alt = (await pool.query<{ dish_id: string }>(
+    `SELECT d.dish_id FROM dishes d
+       JOIN dishes src ON src.restaurant_id = d.restaurant_id AND src.dish_id = 'D0026'
+      WHERE d.dish_id <> 'D0026' AND d.available = true AND d.diet = 'veg'
+        AND d.allergens IS NOT NULL AND d.price_paise <= 100000
+      ORDER BY d.dish_id LIMIT 1`
+  )).rows[0]
+  assert.ok(alt)
+  const swapped = await add(u, alt.dish_id, { operation: 'swap', replace_dish_id: 'D0026' })
+  assert.equal(swapped.deliveries?.length, 2)
+  assert.ok(swapped.items.some(i => i.dish_id === alt.dish_id))
+
+  // Emptying a cart via remove resets ephemeral cart-only caps back to profile budget.
+  await add(u, 'D0001', { operation: 'remove' })
+  const emptied = await add(u, alt.dish_id, { operation: 'remove' })
+  assert.equal(emptied.items.length, 0)
+  assert.equal(emptied.max_total, 5000)
+})

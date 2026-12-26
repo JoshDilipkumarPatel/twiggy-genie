@@ -360,3 +360,46 @@ test('Genie: suggest restaurant+dish, multi-turn budget-bound make-it-two, remov
     await a.close()
   }
 })
+
+test('P0-1: tapping a chat suggestion card preserves request budget cap and blocks stale IDs', async () => {
+  const a = await account({ city: 'Bengaluru', diet: 'veg', allergens: [], budget: 1000 })
+  try {
+    const suggested = await a.turn({ text: 'Suggest something spicy veg under ₹350' })
+    const cards = suggested.messages.at(-1).cards as Array<{ suggestion_id?: string; dish_id: string; price_paise: number; total_paise: number }>
+    assert.ok(cards?.length, 'expected dish cards')
+    assert.ok(cards[0].suggestion_id, 'expected server-sealed suggestion_id on chat card')
+
+    const badRes = await a.request('cart/suggestion', { suggestion_id: randomUUID(), expected_cart_version: 0 })
+    assert.equal(badRes.status, 409)
+    assert.equal((await badRes.json()).error, 'STALE_SUGGESTION')
+
+    const addRes = await a.request('cart/suggestion', { suggestion_id: cards[0].suggestion_id, expected_cart_version: 0 })
+    assert.equal(addRes.status, 200, await addRes.clone().text())
+    const cart = await addRes.json()
+    assert.equal(cart.total_paise, 29200)
+    assert.equal(cart.max_total, 350)
+
+    const overRes = await a.request('cart/edit', {
+      operation: 'set',
+      dish_id: cards[0].dish_id,
+      quantity: 2,
+      expected_cart_version: cart.cart_version,
+    })
+    assert.equal(overRes.status, 400)
+    assert.equal((await overRes.json()).error, 'BUDGET_EXCEEDED')
+    assert.equal((await (await a.request('cart')).json()).total_paise, 29200)
+
+    // Empty-cart "two of those" asks for clarification instead of searching "of those".
+    const b = await account({ city: 'Bengaluru', diet: 'veg', allergens: [], budget: 500 })
+    try {
+      const clarify = await b.turn({ text: 'two of those' })
+      assert.equal(clarify.pending, null)
+      assert.match(clarify.messages.at(-1).text, /what would you prefer|which/i)
+      assert.equal((await (await b.request('cart')).json()).items.length, 0)
+    } finally {
+      await b.close()
+    }
+  } finally {
+    await a.close()
+  }
+})

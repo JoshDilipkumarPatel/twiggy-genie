@@ -114,7 +114,7 @@ try {
     0
   )
   await page.getByRole('button', { name: 'Confirm order', exact: true }).click()
-  await page.getByText(/Simulated order placed successfully/).waitFor({ timeout: 15000 })
+  await page.getByText(/Order placed:/).waitFor({ timeout: 15000 })
   await page.getByRole('region', { name: 'Order status' }).waitFor()
   assert.doesNotMatch(await page.locator('body').innerText(), MOJIBAKE_RE, 'Detected mojibake after order placement')
   await page.screenshot({ path: shotDir + '/04-order.png' })
@@ -156,7 +156,7 @@ async function checkBranchSelection() {
     }
     const orders = async () => (await pool.query('SELECT restaurant_id,address FROM orders WHERE user_id=$1', [id])).rows
     await send(sample.text)
-    await chat.getByText(/Spice Kitchen 79/i).waitFor()
+    await chat.getByText(/Spice Kitchen 79/i).first().waitFor()
     assert.match(await chat.locator('body').innerText(), /Dosa Junction 7\b/i)
     assert.equal(await confirm.count(), 0)
     await send('yes')
@@ -167,7 +167,7 @@ async function checkBranchSelection() {
     assert.deepEqual(await orders(), [])
     assert.doesNotMatch(await chat.locator('body').innerText(), /every other restaurant is closed|only we are open/i)
     await confirm.click()
-    await chat.getByText(/Simulated order placed successfully/).waitFor()
+    await chat.getByText(/Order placed:/).waitFor()
     assert.deepEqual(await orders(), [{ restaurant_id: 'R007', address: 'Browser test location' }])
     console.log('Browser verified branch disambiguation, selection by name and separate approval at R007.')
   } finally {

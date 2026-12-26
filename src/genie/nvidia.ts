@@ -51,10 +51,22 @@ export async function nvidiaList(text:string,emit:Emit) {
   return parsed.data.items
 }
 
+let windowStart = Date.now()
+
+function checkCallQuota() {
+  const windowMs = Number(process.env.GENIE_HOSTED_WINDOW_MS ?? (process.env.NODE_ENV === 'production' ? 3_600_000 : 0))
+  if (windowMs > 0 && Date.now() - windowStart >= windowMs) {
+    calls = 0
+    windowStart = Date.now()
+  }
+  const cap = Number(process.env.GENIE_MAX_HOSTED_CALLS)
+  if (!Number.isInteger(cap) || cap < 1 || cap > 1000 || calls >= cap) throw new Fault('PROVIDER_ERROR')
+}
+
 async function invoke(prompt:string, tools:unknown[], emit:Emit, system:string, tokens=160, force?:string) {
   const key = process.env.NVIDIA_API_KEY
-  const cap = Number(process.env.GENIE_MAX_HOSTED_CALLS)
-  if (!key || !Number.isInteger(cap) || cap < 1 || cap > 1000 || calls >= cap) throw new Fault('PROVIDER_ERROR')
+  if (!key) throw new Fault('PROVIDER_ERROR')
+  checkCallQuota()
   const started = performance.now()
   calls++
   let status:number|undefined
@@ -78,11 +90,13 @@ async function invoke(prompt:string, tools:unknown[], emit:Emit, system:string, 
     const tool=data.choices[0].message.tool_calls[0].function
     const args=z.record(z.string(),z.unknown()).parse(JSON.parse(tool.arguments))
     return {name:tool.name,args}
-  } catch {
+  } catch (err) {
+    const info = err as { name?: string }
+    console.error(JSON.stringify({ event: 'provider_error', provider: 'nvidia', model: NVIDIA_MODEL, status, error_name: info?.name ?? 'UnknownError' }))
     throw new Fault('PROVIDER_ERROR')
   } finally {
     emit({type:'usage',status,provider:'nvidia',model:NVIDIA_MODEL,llm_calls:1,
       input_tokens:usage?.prompt_tokens ?? null,output_tokens:usage?.completion_tokens ?? null,
-      cached_tokens:0,cost_usd:usage ? 0 : null,ms:Math.round(performance.now()-started)})
+      cached_tokens:0,cost_usd:null,ms:Math.round(performance.now()-started)})
   }
 }

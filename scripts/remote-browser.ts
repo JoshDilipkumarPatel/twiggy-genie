@@ -77,7 +77,7 @@ try {
   await button(host,'Confirm again').waitFor()
   assert.equal(await host.evaluate(async()=> (await (await fetch('/api/orders')).json()).length),0)
   await button(host,'Confirm again').click()
-  await host.getByText(/Placed 2 simulated orders/i).last().waitFor()
+  await host.getByText(/Placed 2 orders/i).last().waitFor()
   await host.locator('.timeline').nth(1).waitFor()
   assert.equal(await host.evaluate(async()=> (await (await fetch('/api/orders')).json()).length),2)
   await dialog.getByText(/invite is unavailable/i).waitFor()

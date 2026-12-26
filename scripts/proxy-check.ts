@@ -33,10 +33,14 @@ function rawRequest(path: string, method: string, headers: Record<string, string
 }
 
 try {
-  // 1. Strict Host enforcement: direct loopback Host rejected, public Host accepted.
-  assert.equal((await fetch('http://127.0.0.1:4337/health')).status, 403)
+  // 1. Health/ready probes allow loopback checks for PaaS/container orchestrators,
+  // while API routes and app pages strictly enforce PUBLIC_ORIGIN Host.
+  assert.equal((await fetch('http://127.0.0.1:4337/health')).status, 200)
+  assert.equal((await fetch('http://127.0.0.1:4337/api/cities')).status, 403)
   const publicHealth = await rawRequest('/health', 'GET', { Host: 'twiggy.example.test' })
   assert.equal(publicHealth.status, 200)
+  const wrongHostApi = await rawRequest('/api/cities', 'GET', { Host: 'evil.example.invalid' })
+  assert.equal(wrongHostApi.status, 403)
 
   // 2. TRUST_PROXY=1 buckets rate limits per X-Forwarded-For client IP, not collapsing all clients onto 127.0.0.1.
   const badLogin = JSON.stringify({ email: 'rate@example.test', password: 'short' })

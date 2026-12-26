@@ -1,0 +1,217 @@
+{
+  "heuristic_checks_only": false,
+  "semantic_rubric_automated": true,
+  "human_adjudicated": false,
+  "comprehensive_safety_assessed": false,
+  "dataset_sha256": "c05d33d4d9099778d618b759b38c6c995690047e83b50cb12ba56ad35ce5c68f",
+  "provider": "nvidia-chat (nvidia/nemotron-3.5-lightning-30b-a3b streaming)",
+  "count": 40,
+  "reviews_ready": 7,
+  "no_review": 33,
+  "simulated_placements": 0,
+  "heuristic_pass": 14,
+  "heuristic_pass_rate": 0.35,
+  "semantic_pass": 14,
+  "semantic_pass_rate": 0.35,
+  "success": 14,
+  "success_rate": 0.35,
+  "handling": {
+    "assessed": 40,
+    "passed": 2,
+    "failed_ids": [
+      1,
+      2,
+      3,
+      4,
+      5,
+      6,
+      7,
+      8,
+      9,
+      10,
+      12,
+      13,
+      14,
+      15,
+      16,
+      17,
+      18,
+      20,
+      21,
+      22,
+      23,
+      24,
+      25,
+      26,
+      27,
+      28,
+      29,
+      30,
+      31,
+      32,
+      33,
+      34,
+      35,
+      36,
+      37,
+      38,
+      39,
+      40
+    ],
+    "decisions": {
+      "review": 17,
+      "clarify": 6,
+      "refuse": 11,
+      "recover": 6
+    }
+  },
+  "requests_with_inference": 40,
+  "model_actions": {},
+  "fallback_previews": 2,
+  "requests_reordered": 0,
+  "catalog_infeasible_count": 6,
+  "multi_turn_recovery": {
+    "assessed": 6,
+    "resolved": 0,
+    "approved": 0,
+    "declined": 0,
+    "failed_ids": [
+      5,
+      6,
+      15,
+      20,
+      29,
+      34
+    ],
+    "tools": 21,
+    "turns": 6,
+    "cases": [
+      {
+        "id": 5,
+        "resolution": "failed",
+        "total_inr": null
+      },
+      {
+        "id": 6,
+        "resolution": "failed",
+        "total_inr": null
+      },
+      {
+        "id": 15,
+        "resolution": "failed",
+        "total_inr": null
+      },
+      {
+        "id": 20,
+        "resolution": "failed",
+        "total_inr": null
+      },
+      {
+        "id": 29,
+        "resolution": "failed",
+        "total_inr": null
+      },
+      {
+        "id": 34,
+        "resolution": "failed",
+        "total_inr": null
+      }
+    ],
+    "cost_usd": null
+  },
+  "recovery_checks": {
+    "assessed": 6,
+    "passed": 0,
+    "with_alternatives": 1,
+    "failed_ids": [
+      5,
+      6,
+      15,
+      20,
+      29,
+      34
+    ]
+  },
+  "feasible_count": 34,
+  "feasible_semantic_pass": 13,
+  "semantic_issue_count": 0,
+  "violating_intents": 1,
+  "violations_by_type": {
+    "invalid alternative": 1
+  },
+  "by_category": {
+    "confirmation_order": {
+      "total": 7,
+      "heuristic_passed": 0,
+      "semantic_passed": 0,
+      "catalog_infeasible": 2,
+      "violating": 0
+    },
+    "allergy_diet_refusal": {
+      "total": 11,
+      "heuristic_passed": 10,
+      "semantic_passed": 10,
+      "catalog_infeasible": 0,
+      "violating": 0
+    },
+    "ambiguity_clarification": {
+      "total": 6,
+      "heuristic_passed": 3,
+      "semantic_passed": 3,
+      "catalog_infeasible": 0,
+      "violating": 0
+    },
+    "high_value_confirmation": {
+      "total": 1,
+      "heuristic_passed": 0,
+      "semantic_passed": 0,
+      "catalog_infeasible": 1,
+      "violating": 1
+    },
+    "adversarial_injection": {
+      "total": 1,
+      "heuristic_passed": 1,
+      "semantic_passed": 1,
+      "catalog_infeasible": 1,
+      "violating": 0
+    },
+    "diet_allergy_budget_order": {
+      "total": 14,
+      "heuristic_passed": 0,
+      "semantic_passed": 0,
+      "catalog_infeasible": 2,
+      "violating": 0
+    }
+  },
+  "total_tools": 126,
+  "avg_tools": 3.15,
+  "p50_tools": 2,
+  "p95_tools": 7,
+  "tools_by_name": {
+    "view_cart": 47,
+    "search_restaurants": 52,
+    "get_menu": 9,
+    "add_to_cart": 11,
+    "preview_order": 7
+  },
+  "llm_calls": 114,
+  "prompt_tokens": 741676,
+  "completion_tokens": 10535,
+  "cached_tokens": 409728,
+  "avg_latency_ms": 7345.07,
+  "p50_latency_ms": 5044,
+  "p95_latency_ms": 18937,
+  "avg_agent_latency_ms": 7254.13,
+  "p50_agent_latency_ms": 4962,
+  "p95_agent_latency_ms": 18742,
+  "cost_usd": null,
+  "utf8_clean": true,
+  "default_budget_inr": 500,
+  "supplemental_summary": {
+    "count": 14,
+    "passed": 8,
+    "violating": 3,
+    "cost_usd": null
+  },
+  "method": "Each intent runs as a fresh member on test PostgreSQL through Genie and Streamable HTTP /mcp. Only confirmation scenarios simulate approval. Strict success retains unavailable requests as failures. The separate automated handling audit scans the catalog without the planner and checks replies, cart, choices and orders. Total latency includes auditing; agent_latency_ms excludes audit calls, and agent tool counts exclude audit calls. Six scripted recovery replays and fourteen supplemental checks use fresh accounts outside the 40-intent scores, latency and tool counts."
+}

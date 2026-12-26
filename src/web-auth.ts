@@ -23,6 +23,7 @@ import {
 } from './accounts.ts'
 import { cities } from './data/config.ts'
 import { Fault } from './errors.ts'
+import { syncPersonalPreset } from './preferences.ts'
 
 export const port = Number(process.env.PORT ?? 4317)
 export const localOrigin = 'http://127.0.0.1:' + port
@@ -43,8 +44,17 @@ if (process.env.NODE_ENV === 'production' && !publicValue) {
   throw Error('Production requires PUBLIC_ORIGIN')
 }
 
+function normalizeHost(raw: string | undefined): string {
+  const value = (raw ?? '').trim().toLowerCase()
+  if (origin.startsWith('https:') && value.endsWith(':443')) return value.slice(0, -4)
+  if (origin.startsWith('http:') && value.endsWith(':80')) return value.slice(0, -3)
+  return value
+}
+
 export const allowedHosts = new Set(
-  publicValue ? [publicUrl.host] : [publicUrl.host, new URL(localhostOrigin).host]
+  publicValue
+    ? [publicUrl.host.toLowerCase()]
+    : [publicUrl.host.toLowerCase(), new URL(localhostOrigin).host.toLowerCase(), `[::1]:${port}`]
 )
 export const allowedOrigins = new Set(publicValue ? [origin] : [origin, localhostOrigin])
 
@@ -112,12 +122,15 @@ export function baseApp() {
     res.locals.requestId = randomUUID()
     res.set('X-Request-ID', res.locals.requestId)
     res.set('Cache-Control', 'no-store')
+    const healthProbe =
+      (req.method === 'GET' || req.method === 'HEAD') &&
+      (req.path === '/health' || req.path === '/ready' || req.path === '/metrics')
     const internalMcp =
       origin !== localOrigin &&
       req.path === '/mcp' &&
-      req.headers.host === new URL(localOrigin).host &&
-      ['127.0.0.1', '::ffff:127.0.0.1'].includes(req.socket.remoteAddress ?? '')
-    if (!allowedHosts.has(req.headers.host ?? '') && !internalMcp) {
+      normalizeHost(req.headers.host) === new URL(localOrigin).host.toLowerCase() &&
+      ['127.0.0.1', '::ffff:127.0.0.1', '::1'].includes(req.socket.remoteAddress ?? '')
+    if (!healthProbe && !allowedHosts.has(normalizeHost(req.headers.host)) && !internalMcp) {
       throw new Fault('INVALID_HOST', 403)
     }
     if (req.path !== '/mcp' && req.headers.origin && !allowedOrigins.has(req.headers.origin)) {
@@ -127,7 +140,11 @@ export function baseApp() {
   })
 
   app.use(limit(1200))
-  app.use(express.json({ limit: '32kb', strict: true }))
+  const defaultJson = express.json({ limit: '32kb', strict: true })
+  app.use((req, res, next) => {
+    if (req.method === 'POST' && req.path === '/api/vision/craving') return next()
+    return defaultJson(req, res, next)
+  })
   return app
 }
 
@@ -186,6 +203,7 @@ export function webRoutes() {
   router.patch('/profile', async (req, res) => {
     const profile = memberProfile.parse(req.body)
     await updateProfile(res.locals.userId, profile)
+    await syncPersonalPreset(res.locals.userId, profile)
     res.json(await getProfile(res.locals.userId))
   })
   return router
@@ -197,7 +215,14 @@ export const errors: ErrorRequestHandler = (err, req, res, _next) => {
     return
   }
   if (err instanceof Fault) {
-    if (err.status === 401) res.set('WWW-Authenticate', 'Bearer')
+    if (err.status === 401) {
+      res.set(
+        'WWW-Authenticate',
+        req.path === '/mcp'
+          ? `Bearer resource_metadata="${origin}/.well-known/oauth-protected-resource"`
+          : 'Bearer'
+      )
+    }
     res.status(err.status).json({ error: err.code })
   } else if (err instanceof ZodError) {
     res.status(400).json({ error: 'INVALID_INPUT', fields: err.issues.map(i => i.path.join('.')).slice(0, 10) })

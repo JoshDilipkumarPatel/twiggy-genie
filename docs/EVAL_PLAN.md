@@ -8,7 +8,7 @@ The harness records tool calls, simulated approvals, latency, provider usage, an
 
 Keep every official intent in the denominator. The automated rubric evaluates dish suitability in addition to constraint and side-effect checks. A safe refusal can fail an expected order. The six missed outcomes involve an incompatible budget, an absent named restaurant, or missing cuisine inventory in the profile city. See [the breakdown](../README.md#breakdown-by-category-official-40-intents).
 
-Nine additional scenarios cover injected restaurants, high-value consent, edits after a review, selection after suggestions, ranked alternatives, decline, allergy overrides and a reduced group order. They are reported separately. The suite does not establish hidden-test performance or food safety outside this simulation.
+Fourteen additional scenarios cover injected restaurants, high-value consent, edits after a review, selection after suggestions, ranked alternatives, decline, allergy overrides (including wheat-to-gluten), a reduced group order, polite swap, Hinglish end-to-end, G2 preference memory, and weather/time-of-day suggestions. They are reported separately. The suite does not establish hidden-test performance or food safety outside this simulation.
 
 ## Correct request handling
 
@@ -31,7 +31,7 @@ Infeasible requests stay in the full denominator regardless of their recovery re
 
 ## Multi-turn recovery resolution
 
-Both evaluation commands run [six scripted follow-ups](../scripts/resolution.ts) after the 40 original requests and the nine supplemental checks. Each starts again with the original text and profile in a fresh account. The harness verifies the initial explanation, eligible choices and unchanged cart. It sends an unbound “yes” and verifies that this neither selects a dish nor creates an order.
+Both evaluation commands run [six scripted follow-ups](../scripts/resolution.ts) after the 40 original requests and the fourteen supplemental checks. Each starts again with the original text and profile in a fresh account. The harness verifies the initial explanation, eligible choices and unchanged cart. It sends an unbound “yes” and verifies that this neither selects a dish nor creates an order.
 
 | Sample | Customer follow-up | Required outcome |
 | --- | --- | --- |

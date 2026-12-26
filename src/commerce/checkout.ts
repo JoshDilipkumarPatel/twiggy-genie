@@ -10,11 +10,14 @@ const threshold = HIGH_VALUE_THRESHOLD_PAISE // paise. Exactly INR 2,000 is a no
 const nonce = () => randomBytes(32).toString('base64url')
 
 function snapshot(ctx: Context, cart: Cart) {
-  const { profile: p, state } = ctx
+  const { profile: p, state, contributors } = ctx
+  const contributorVersions = [...contributors]
+    .sort((a, b) => (a.user_id < b.user_id ? -1 : a.user_id > b.user_id ? 1 : 0))
+    .map(c => [c.user_id, c.policy_version])
   // Cart rows are always read in dish ID order. Bind private fields without
   // returning the address or profile in summaries or preview responses.
   return digest(JSON.stringify([cart, p.user_id, p.policy_version, p.city, p.address, p.latitude,
-    p.longitude, p.diet, p.allergens, p.budget_paise, state.diet, state.exclude_allergens]))
+    p.longitude, p.diet, p.allergens, p.budget_paise, state.diet, state.exclude_allergens, contributorVersions]))
 }
 
 type PreviewRow = {
@@ -119,6 +122,9 @@ export async function place(ctx: Context, channel: Channel, args: z.infer<typeof
     [created.order_id, JSON.stringify(cart.items.filter(item=>delivery.dish_ids.includes(item.dish_id)))])
     await db.query("INSERT INTO order_events(order_id,status,occurred_at) VALUES($1,'PLACED',$2)",
       [created.order_id, created.placed_at])
+    if (cart.kitchen_note) {
+      await db.query('UPDATE orders SET kitchen_note=$2 WHERE order_id=$1', [created.order_id, cart.kitchen_note])
+    }
     ids.push(created.order_id)
   }
   await reset(ctx)

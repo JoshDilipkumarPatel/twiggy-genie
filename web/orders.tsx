@@ -1,30 +1,35 @@
-import { useEffect, useState } from 'react'
-import { Bike, Check } from 'lucide-react'
-import { api, amount, RequestError, type Order } from './api.ts'
+import { useEffect, useId, useRef, useState } from 'react'
+import { Bike, Check, ChevronDown, CircleCheck, CircleX, Flame, RotateCcw, ThumbsUp } from 'lucide-react'
+import { api, amount, RequestError, type Order, type TasteNote } from './api.ts'
 
-const names = {
+export const orderStatusNames: Record<Order['status'], string> = {
   PLACED: 'Placed', ACCEPTED: 'Accepted', PREPARING: 'Preparing',
   OUT_FOR_DELIVERY: 'On the way', DELIVERED: 'Delivered', CANCELLED: 'Cancelled'
 }
+const names = orderStatusNames
 const stages = ['PLACED', 'ACCEPTED', 'PREPARING', 'OUT_FOR_DELIVERY', 'DELIVERED'] as const
-const timestamp = new Intl.DateTimeFormat('en-IN', {day:'numeric', month:'short', hour:'numeric', minute:'2-digit'})
-const clock = new Intl.DateTimeFormat('en-IN', {hour:'numeric', minute:'2-digit', second:'2-digit'})
+const timestamp = new Intl.DateTimeFormat('en-IN', { day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit' })
+const clock = new Intl.DateTimeFormat('en-IN', { hour: 'numeric', minute: '2-digit', second: '2-digit' })
 
 // A delayed HTTP snapshot must never roll the live timeline backwards.
 function latest(current: Order[], updates: Order[]) {
   const indexed = new Map(current.map(order => [order.order_id, order]))
   for (const order of updates) {
     const previous = indexed.get(order.order_id)
-    if (!previous || previous.history.length < order.history.length) indexed.set(order.order_id, order)
+    if (!previous || previous.history.length < order.history.length ||
+        (previous.history.length === order.history.length && !previous.items && order.items)) indexed.set(order.order_id, order)
   }
-  return [...indexed.values()].sort((a,b) => b.placed_at.localeCompare(a.placed_at)).slice(0, 30)
+  return [...indexed.values()].sort((a, b) => b.placed_at.localeCompare(a.placed_at)).slice(0, 30)
 }
 
 export function useOrders(expired: () => void, lastOrder?: Order | null) {
   const [orders, setOrders] = useState<Order[]>([])
   const [connection, setConnection] = useState('Connecting…')
   useEffect(() => {
-    if (lastOrder) setOrders(previous => latest(previous, [lastOrder]))
+    if (lastOrder) {
+      const list = [lastOrder, ...(lastOrder.additional_orders ?? [])]
+      setOrders(previous => latest(previous, list))
+    }
   }, [lastOrder])
   useEffect(() => {
     const source = new EventSource('/api/orders/events')
@@ -87,26 +92,126 @@ export function cancellable(order: Order) {
   return order.status === 'PLACED' || order.status === 'ACCEPTED'
 }
 
-export function Timeline({order, cancel, busy}: {order: Order, cancel: () => void, busy: boolean}) {
+const riderUpdate: Record<Order['status'],string> = {
+  PLACED: 'Waiting for the kitchen to confirm.',
+  ACCEPTED: 'The kitchen confirmed your order.',
+  PREPARING: 'Your food is being prepared.',
+  OUT_FOR_DELIVERY: 'I’ve picked up your food and I’m on my way!',
+  DELIVERED: 'Delivered. Enjoy your meal!',
+  CANCELLED: 'This delivery was cancelled.',
+}
+
+export function Timeline({
+  order,
+  cancel,
+  reorder,
+  onFeedback,
+  feedbackSaved,
+  busy,
+}: {
+  order: Order
+  cancel: () => void
+  reorder?: () => void
+  onFeedback?: (sentiment: TasteNote['sentiment']) => void
+  feedbackSaved?: TasteNote['sentiment']
+  busy: boolean
+}) {
+  const [expanded,setExpanded] = useState(false)
+  const detailsId = useId()
+  const preview=useRef<HTMLElement>(null)
+  useEffect(()=>{
+    if (expanded) preview.current?.scrollIntoView({block:'nearest'})
+  },[expanded])
+  const items = order.items ?? []
+  const headline = items.slice(0,2).map(i=>(i.quantity>1 ? i.quantity+' × ' : '')+i.name).join(', ')
+  const Rider = order.status==='DELIVERED' ? CircleCheck : order.status==='CANCELLED' ? CircleX : Bike
   const progress: Order['status'][] = order.status === 'CANCELLED'
     ? order.history.map(event => event.status) : [...stages]
-  return <section className="timeline stack compact" aria-label="Order status">
-    <div className="spread">
-      <strong><Bike size={20}/> {order.restaurant_name}</strong>
-      <strong>{amount(order.total_paise)}</strong>
-    </div>
-    <small>#{order.order_id.slice(0, 8)} · {timestamp.format(new Date(order.placed_at))} · 15× simulation</small>
-    <p role="status">{names[order.status]}</p>
-    <ol aria-label="Delivery progress">
-      {progress.map(status => {
-        const event = order.history.find(item => item.status === status)
-        return <li key={status} className={event ? 'done' : ''} aria-current={order.status === status ? 'step' : undefined}>
-          <span>{event && <Check size={14} strokeWidth={3}/>}</span>
-          {names[status]}
-          {event && <time dateTime={event.occurred_at}>{clock.format(new Date(event.occurred_at))}</time>}
-        </li>
-      })}
-    </ol>
-    {cancellable(order) && <button className="link" disabled={busy} onClick={cancel}>Cancel my order</button>}
-  </section>
+  const finished = order.status === 'DELIVERED' || order.status === 'CANCELLED'
+  return (
+    <section ref={preview} className={'timeline delivery-preview '+order.status.toLowerCase()} aria-label="Order status">
+      <button type="button" className="delivery-toggle" aria-expanded={expanded}
+        aria-controls={detailsId} onClick={()=>setExpanded(open=>!open)}>
+        <span className="delivery-toggle-top">
+          <span className="delivery-title">
+            <strong>{headline || 'Order'}{items.length>2 ? ' +'+(items.length-2)+' more' : ''}</strong>
+            <span>({order.restaurant_name})</span>
+          </span>
+          <span className="delivery-price">{amount(order.total_paise)}</span>
+          <ChevronDown className="delivery-chevron" size={18} aria-hidden/>
+        </span>
+        <span className="rider-update" role="status" aria-atomic="true">
+          <span className="rider-icon"><Rider size={23} aria-hidden/></span>
+          <span key={order.status} className="rider-bubble"><b>{names[order.status]}</b> <span>{riderUpdate[order.status]}</span></span>
+        </span>
+        {order.status !== 'CANCELLED' && (
+          <span className="rider-route compact-route" aria-hidden="true">
+            <span className="rider-track">
+              <span className="rider-fill" style={{ width: `${([8, 28, 54, 80, 100][Math.max(0, stages.indexOf(order.status))] ?? 0)}%` }} />
+              <span className="rider-node start done" style={{ left: '0%' }} />
+              <span className={'rider-node end' + (order.status === 'DELIVERED' ? ' done' : '')} style={{ left: '100%' }} />
+              <span
+                className={'rider-dot' + (order.status === 'OUT_FOR_DELIVERY' ? ' moving' : '')}
+                style={{ left: `${([8, 28, 54, 80, 100][Math.max(0, stages.indexOf(order.status))] ?? 0)}%` }}
+              />
+            </span>
+          </span>
+        )}
+      </button>
+      <div id={detailsId} hidden={!expanded}>
+        <div className="delivery-details stack">
+          <small>#{order.order_id.slice(0, 8)} · {timestamp.format(new Date(order.placed_at))}</small>
+          {order.kitchen_note && <small>Kitchen request · {order.kitchen_note}</small>}
+          {items.length>0 && <div className="delivery-lines stack compact">
+            {items.map((i,index)=><div className="spread" key={index}>
+              <span>{i.quantity} × {i.name}</span><span>{amount(i.quantity*i.price_paise)}</span>
+            </div>)}
+            {order.fees_paise!=null && <div className="spread"><span>Delivery</span><span>{amount(order.fees_paise)}</span></div>}
+            <div className="spread"><strong>Order total</strong><strong>{amount(order.total_paise)}</strong></div>
+          </div>}
+          {!finished && <small>Original estimate · {order.eta_minutes} minutes</small>}
+      <ol aria-label="Delivery progress">
+        {progress.map(status => {
+          const event = order.history.find(item => item.status === status)
+          return (
+            <li key={status} className={event ? 'done' : ''} aria-current={order.status === status ? 'step' : undefined}>
+              <span>{event && <Check size={14} strokeWidth={3} />}</span>
+              {names[status]}
+              {event && <time dateTime={event.occurred_at}>{clock.format(new Date(event.occurred_at))}</time>}
+            </li>
+          )
+        })}
+      </ol>
+      <div className="timeline-actions">
+        {cancellable(order) && <button className="link" disabled={busy} onClick={cancel}>Cancel my order</button>}
+        {finished && reorder && (
+          <button type="button" className="mini-btn add" disabled={busy} onClick={reorder}>
+            <RotateCcw size={13} /> Order again
+          </button>
+        )}
+        {order.status === 'DELIVERED' && onFeedback && (
+          <div className="feedback-chips">
+            <button
+              type="button"
+              className={'mini-btn ghost' + (feedbackSaved === 'liked' ? ' selected' : '')}
+              disabled={busy}
+              onClick={() => onFeedback('liked')}
+            >
+              <ThumbsUp size={12} /> Loved it
+            </button>
+            <button
+              type="button"
+              className={'mini-btn ghost' + (feedbackSaved === 'too_spicy' ? ' selected' : '')}
+              disabled={busy}
+              onClick={() => onFeedback('too_spicy')}
+            >
+              <Flame size={12} /> Too spicy
+            </button>
+          </div>
+        )}
+      </div>
+        </div>
+      </div>
+    </section>
+  )
 }

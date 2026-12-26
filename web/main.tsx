@@ -1,9 +1,14 @@
+import { CalendarDays, Heart, Wallet, Utensils, LifeBuoy } from 'lucide-react'
+import { Meals } from './meals.tsx'
+import './meals.css'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import { Assistants } from './assistants.tsx'
+import { Browse } from './browse.tsx'
+import { Inspector } from './inspector.tsx'
 import { JoinCart, type GroupActions } from './groups.tsx'
-import { Plug, History, MapPin, MessageCircle, ShoppingBag, UserRound } from 'lucide-react'
-import { Access, Brand, EditProfile } from './account.tsx'
+import { Check, ChevronDown, History, Home, Briefcase, MapPin, MessageCircle, Plug, ShieldCheck, ShoppingBag, Store, UserRound } from 'lucide-react'
+import { Access, Brand, EditProfile, Modal } from './account.tsx'
 import {
   api,
   chat as streamChat,
@@ -12,13 +17,34 @@ import {
   type Cart,
   type ChatState,
   type Cities,
+  type ContextSuggestion,
+  type DishCard,
+  type GroupChangeNotice,
+  type GroupSummary,
+  type Order,
+  type PaymentMethod,
   type Profile,
+  type TasteNote,
   type Turn,
+  type Usage,
+  rupees,
+  type UserPreferences,
 } from './api.ts'
-import { Basket, Review } from './cart.tsx'
+import { Basket, count as cartCount, Review } from './cart.tsx'
 import { Chat, type Streaming } from './chat.tsx'
 import { Timeline, useOrders } from './orders.tsx'
+import './fonts.css'
 import './style.css'
+import './delivery.css'
+
+const mealTabs = [
+  {id:'discover', name:'For you', icon:Heart},
+  {id:'club', name:'Lunch Club', icon:Utensils},
+  {id:'week', name:'Meal planner', icon:CalendarDays},
+  {id:'insights', name:'My food', icon:Wallet},
+  {id:'help', name:'Order help', icon:LifeBuoy}
+] as const
+type Tab = 'chat' | 'browse' | 'orders' | typeof mealTabs[number]['id']
 
 function Workspace({
   initial,
@@ -29,6 +55,7 @@ function Workspace({
   cities: Cities
   exit: () => void
 }) {
+  const [planSeed,setPlanSeed]=useState('')
   const [profile, setProfile] = useState(initial)
   const [cart, setCart] = useState<Cart | null>(null)
   const [state, setState] = useState<ChatState>({
@@ -37,20 +64,36 @@ function Workspace({
     order: null,
     memory: initial.remember,
   })
+  const [prefs, setPrefs] = useState<UserPreferences | null>(null)
+  const [groupSummary, setGroupSummary] = useState<GroupSummary | null>(null)
   const [busy, setBusy] = useState(false)
   const [streaming, setStreaming] = useState<Streaming | null>(null)
+  const [lastUsage, setLastUsage] = useState<Usage | undefined>(undefined)
+  const [context, setContext] = useState<ContextSuggestion | null>(null)
   const [error, setError] = useState('')
   const [profileError, setProfileError] = useState('')
   const [modal, setModal] = useState(false)
-  const [showOrders, setShowOrders] = useState(false)
+  const [tab, setTab] = useState<Tab>('chat')
+  const [browseQuery, setBrowseQuery] = useState('')
+  const [browseRestaurant, setBrowseRestaurant] = useState<{ id: string; name: string } | null>(null)
   const [connecting, setConnecting] = useState(false)
+  const [inspecting, setInspecting] = useState(false)
   const [mobileCart, setMobileCart] = useState(false)
+  const [lastEventSpeech, setLastEventSpeech] = useState<{ id: number; text: string } | null>(null)
+  const speechSeq = useRef(0)
 
+  const [selectLocation,setSelectLocation] = useState(false)
   const { orders, connection } = useOrders(exit, state.order)
 
   const groupRef = useRef<GroupActions>(null)
-  const [groupMessage,setGroupMessage] = useState('')
+  const [groupMessage, setGroupMessage] = useState('')
   const revision = useRef(0)
+
+  const speakCanvasEvent = useCallback((text: string) => {
+    speechSeq.current++
+    setLastEventSpeech({ id: speechSeq.current, text })
+  }, [])
+
   const refresh = useCallback(async () => {
     const request = ++revision.current
     const [nextCart, nextChat] = await Promise.all([api<Cart>('cart'), api<ChatState>('chat')])
@@ -59,6 +102,21 @@ function Workspace({
     setState(nextChat)
   }, [])
 
+  useEffect(()=>{
+    function openDishSearch() {
+      if (!location.hash.startsWith('#dish=')) return
+      const term=new URLSearchParams(location.hash.slice(1)).get('dish')?.trim()
+      history.replaceState(null,'',location.pathname)
+      if(!term || term.length>80 || /[\u0000-\u001f]/.test(term)) return
+      setBrowseQuery(term)
+      setTab('browse')
+      setMobileCart(false)
+    }
+    openDishSearch()
+    window.addEventListener('hashchange',openDishSearch)
+    return ()=>window.removeEventListener('hashchange',openDishSearch)
+  },[])
+
   function fail(cause: unknown) {
     if (cause instanceof RequestError && cause.code === 'UNAUTHORIZED') exit()
     else setError(explain(cause))
@@ -66,16 +124,39 @@ function Workspace({
 
   useEffect(() => {
     void refresh().catch(fail)
+    void api<UserPreferences>('preferences').then(setPrefs).catch(() => {})
   }, [])
+  useEffect(() => {
+    let active = true
+    void api<ContextSuggestion>('context').then(c => { if (active) setContext(c) }).catch(() => {})
+    return () => { active = false }
+  }, [profile.city, profile.diet, profile.budget])
+  useEffect(() => {
+    if (!mobileCart) return
+    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') setMobileCart(false) }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [mobileCart])
 
-  async function send(turn: Turn):Promise<string | undefined> {
+  async function send(turn: Turn): Promise<string | undefined> {
     if (busy) return
     revision.current++
     setGroupMessage('')
+    if ('text' in turn && !state.pending) {
+      const request = turn.text.trim().toLowerCase().replace(/[.!?]+$/, '')
+        .replace(/^(?:please )?(?:show|open|go to|take me to|start) (?:the |my )?/, '')
+      const destination = mealTabs.find(item=>request===item.name.toLowerCase())
+      if (destination) {
+        setPlanSeed('')
+        setTab(destination.id)
+        setMobileCart(false)
+        return 'Opened '+destination.name+'.'
+      }
+    }
     if ('text' in turn && /^(?:(?:please|can you|could you) )?(?:(?:create|make|start|generate|open) (?:a |the |my )?group (?:order|link|order link)|group (?:order )?link (?:banao|bana do))[.!?]?$/i.test(turn.text.trim())) {
       setBusy(true)
       try {
-        const notice=await groupRef.current?.create()
+        const notice = await groupRef.current?.create()
         setGroupMessage(notice ?? '')
         return notice
       } finally { setBusy(false) }
@@ -95,7 +176,19 @@ function Workspace({
         if (event.type === 'tool') {
           setStreaming(s => (s ? { ...s, trace: [...s.trace, event.trace] } : s))
         }
+        if (event.type === 'cards') {
+          setStreaming(s => (s ? { ...s, cards: event.cards } : s))
+        }
+        if (event.type === 'shield') {
+          setStreaming(s => (s ? { ...s, shield: event.shield } : s))
+        }
+        if (event.type === 'usage') {
+          const info: Usage = { provider: event.provider, model: event.model, ms: event.ms, llm_calls: event.llm_calls }
+          setLastUsage(info)
+          setStreaming(s => (s ? { ...s, usage: info } : s))
+        }
       })
+      if (next.pending?.cart) setCart(next.pending.cart)
       setState(next)
       setStreaming(null)
       setCart(await api<Cart>('cart'))
@@ -114,6 +207,7 @@ function Workspace({
     revision.current++
     setBusy(true)
     setError('')
+    setGroupMessage('')
     try {
       const nextCart = id
         ? await api<Cart>('cart/edit', {
@@ -127,8 +221,102 @@ function Workspace({
       setState(await api<ChatState>('chat'))
     } catch (cause) {
       fail(cause)
-      // Automatically resync cart_version and chat state on conflicts such as CART_CHANGED.
       await refresh().catch(() => {})
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  async function addCard(card: DishCard) {
+    if (busy || !cart) return
+    revision.current++
+    setBusy(true)
+    setError('')
+    try {
+      const nextCart = card.suggestion_id
+        ? await api<Cart>('cart/suggestion', {
+            suggestion_id: card.suggestion_id,
+            expected_cart_version: cart.cart_version,
+          })
+        : await api<Cart>('cart/edit', {
+            dish_id: card.dish_id,
+            operation: 'add',
+            quantity: 1,
+            allow_split: true,
+            expected_cart_version: cart.cart_version,
+          })
+      setCart(nextCart)
+      setState(await api<ChatState>('chat'))
+      setGroupMessage(`Added ${card.name} from ${card.restaurant_name}. Review your cart before ordering.`)
+      speakCanvasEvent(`Added ${card.name} from ${card.restaurant_name}.`)
+    } catch (cause) {
+      fail(cause)
+      await refresh().catch(() => {})
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  async function reorder(orderId: string) {
+    if (busy) return
+    revision.current++
+    setBusy(true)
+    setError('')
+    try {
+      const nextCart = await api<Cart>(`orders/${orderId}/reorder`, {})
+      setCart(nextCart)
+      setState(await api<ChatState>('chat'))
+      setTab('chat')
+    } catch (cause) {
+      fail(cause)
+      await refresh().catch(() => {})
+      return
+    } finally {
+      setBusy(false)
+    }
+    void send({ text: 'review cart' })
+  }
+
+  async function savePaymentMethod(method: PaymentMethod) {
+    if (!prefs) return
+    const next = { ...prefs, payment_method: method }
+    setPrefs(next)
+    try {
+      setPrefs(await api<UserPreferences>('preferences', { payment_method: method }, 'PUT'))
+    } catch (cause) {
+      fail(cause)
+    }
+  }
+
+  async function saveFeedback(order: Order, sentiment: TasteNote['sentiment']) {
+    if (!prefs) return
+    const firstItem = order.items?.[0]?.name
+    const targetId = firstItem ? `${order.restaurant_id}:${firstItem}` : order.restaurant_id
+    const targetName = firstItem ?? order.restaurant_name
+    const existing = prefs.taste_notes.filter(n => n.dish_id !== targetId)
+    const nextNotes = [
+      ...existing.slice(-19),
+      { dish_id: targetId, dish_name: targetName, sentiment },
+    ]
+    try {
+      setPrefs(await api<UserPreferences>('preferences', { taste_notes: nextNotes }, 'PUT'))
+      setGroupMessage(`Saved feedback for ${targetName}. Genie will remember it next time.`)
+    } catch (cause) {
+      fail(cause)
+    }
+  }
+
+  async function applyPreference(payload: { profile_id?: string; address_id?: string }) {
+    if (busy) return
+    setBusy(true)
+    setError('')
+    try {
+      const updated = await api<Profile>('preferences/apply', payload)
+      setProfile(updated)
+      await refresh()
+      setSelectLocation(false)
+    } catch (cause) {
+      fail(cause)
     } finally {
       setBusy(false)
     }
@@ -163,6 +351,12 @@ function Workspace({
     } finally {
       setBusy(false)
     }
+  }
+
+  function handleGuestAdded(notice: GroupChangeNotice) {
+    const msg = `${notice.actor} added ${notice.dish_name} (${notice.restaurant_name}) to the group cart.`
+    setGroupMessage(msg)
+    speakCanvasEvent(msg)
   }
 
   // Refresh external assistant edits when the user returns to Genie.
@@ -203,26 +397,54 @@ function Workspace({
 
   const receipt = state.order ? [state.order, ...state.order.additional_orders ?? []] : []
   const newFlowStarted = cart.items.length > 0 || Boolean(state.pending) || Boolean(streaming)
-  const liveOrders = receipt.map(item=>orders.find(o=>o.order_id===item.order_id) ?? item)
-    .filter(item=>!newFlowStarted || !['DELIVERED','CANCELLED'].includes(item.status))
+  const liveById = new Map<string, (typeof orders)[number]>()
+  for (const order of orders) {
+    if (!['DELIVERED', 'CANCELLED'].includes(order.status)) liveById.set(order.order_id, order)
+  }
+  for (const item of receipt) {
+    const resolved = orders.find(o => o.order_id === item.order_id) ?? item
+    if (!newFlowStarted || !['DELIVERED', 'CANCELLED'].includes(resolved.status)) {
+      liveById.set(resolved.order_id, resolved)
+    }
+  }
+  const liveOrders = [...liveById.values()].sort((a, b) => b.placed_at.localeCompare(a.placed_at))
+  const totalItems = cartCount(cart)
+  const activeProfileId = prefs?.saved_profiles.find(
+    p => p.diet === profile.diet && p.budget === profile.budget &&
+      p.allergens.length===profile.allergens.length && p.allergens.every(a=>profile.allergens.includes(a))
+  )?.id ?? ''
+  const activeAddressId = prefs?.saved_addresses.find(
+    a => a.address === profile.address && a.city === profile.city &&
+      Number(a.latitude)===Number(profile.latitude) && Number(a.longitude)===Number(profile.longitude)
+  )?.id ?? ''
 
   return (
     <div className="app-shell">
       <aside className="rail">
         <Brand />
         <div className="rail-caption">WORKSPACE</div>
-        <button className={!showOrders ? 'nav active' : 'nav'} onClick={() => setShowOrders(false)}>
+        <button className={tab === 'chat' ? 'nav active' : 'nav'} onClick={() => setTab('chat')}>
           <MessageCircle size={19} /> Genie chat
         </button>
-        <button className={showOrders ? 'nav active' : 'nav'} onClick={() => setShowOrders(true)}>
+        <button className={tab === 'browse' ? 'nav active' : 'nav'} onClick={() => { setBrowseRestaurant(null); setTab('browse') }}>
+          <Store size={19} /> Browse
+        </button>
+        {mealTabs.map(({id,name,icon:Icon})=><button key={id} title={name} aria-label={name}
+          className={tab===id?'nav active':'nav'} onClick={()=>{setPlanSeed('');setTab(id);setMobileCart(false)}}>
+          <Icon size={19}/>{name}
+        </button>)}
+        <button className={tab === 'orders' ? 'nav active' : 'nav'} onClick={() => setTab('orders')}>
           <History size={19} /> Order history
         </button>
         <button className="nav" aria-label="Connect an assistant" title="Connect an assistant" onClick={() => setConnecting(true)}>
           <Plug size={19} /> Assistants
         </button>
+        <button className="nav" aria-label="Safety and MCP Inspector" title="Safety & MCP Inspector" onClick={() => setInspecting(true)}>
+          <ShieldCheck size={19} /> Inspector
+        </button>
         <div className="rail-bottom">
           <span className="demo">
-            <i /> Simulated ordering
+            <i /> Live guardrails active
           </span>
           <button
             className="account-button"
@@ -242,27 +464,49 @@ function Workspace({
 
       <section className="workspace">
         <header className="workspace-header">
-          <div>
-            <span className="kicker">TWIGGY GENIE</span>
-            <strong>{showOrders ? 'Your orders' : 'What’s on the menu?'}</strong>
+          <div className="header-title">
+            <h1>{tab === 'orders' ? 'Your orders' : tab === 'browse' ? 'Open kitchens' : mealTabs.find(m=>m.id===tab)?.name ?? 'What’s on the menu?'}</h1>
           </div>
-          <button
-            className="header-location secondary"
-            onClick={() => {
-              setProfileError('')
-              setModal(true)
-            }}
-          >
-            <MapPin size={18} />
-            {profile.city}
-          </button>
-          <button className="mobile-toggle secondary" onClick={() => setMobileCart(v => !v)}>
-            <ShoppingBag size={18} /> Cart
-          </button>
+          <div className="header-actions">
+            <button type="button" className="header-location secondary" aria-haspopup="dialog"
+              aria-label={'Delivery location, '+profile.city} disabled={busy}
+              onClick={()=>{setError('');setSelectLocation(true)}}>
+              <MapPin size={17}/><span>{profile.city}</span><ChevronDown size={15}/>
+            </button>
+            <button className="mobile-toggle secondary" onClick={() => setMobileCart(v => !v)}>
+              <ShoppingBag size={18} /> Cart{totalItems > 0 ? ` (${totalItems})` : ''}
+            </button>
+          </div>
         </header>
 
-        {showOrders ? (
+        {tab !== 'chat' && tab !== 'orders' && tab !== 'browse' ? (
+          <Meals key={tab+profile.city+profile.budget+profile.diet+profile.allergens.join()} section={tab}
+            profile={profile} prefs={prefs} cart={cart} orders={orders} seed={planSeed}
+            busy={busy} open={(next,seed='')=>{setPlanSeed(seed);setTab(next);setMobileCart(false)}}
+            inspectKitchen={(id,name)=>{setBrowseRestaurant({id,name});setBrowseQuery('');setTab('browse')}}
+            group={()=>{setTab('chat');void send({text:'create group link'})}}
+            saveNotes={async taste_notes=>setPrefs(await api<UserPreferences>('preferences',{taste_notes},'PUT'))}
+            add={async input=>{
+              if(busy || !cart) return
+              revision.current++
+              setBusy(true)
+              setError('')
+              try {
+                const result=await api<Cart>('cart/edit',{...input,expected_cart_version:cart.cart_version,allow_split:true})
+                setCart(result)
+                setState(await api<ChatState>('chat'))
+                setMobileCart(false)
+                setTab('chat')
+              } catch(err) {
+                await refresh().catch(()=>{})
+                throw err
+              } finally {setBusy(false)}
+              await send({text:'review cart'})
+            }}
+          />
+        ) : tab === 'orders' ? (
           <main className="orders-view">
+            <button className="secondary" onClick={()=>setTab('help')}>Delivery help &amp; ratings</button>
             <div className="spread">
               <h1>Order history</h1>
               <small className="demo">
@@ -271,43 +515,84 @@ function Workspace({
               </small>
             </div>
             {orders.length === 0 ? (
-              <p>No simulated orders yet. Start a chat with Genie.</p>
+              <p>No orders yet. Start a chat with Genie.</p>
             ) : (
               orders.map(order => (
                 <Timeline
                   key={order.order_id}
                   order={order}
                   cancel={() => {
-                    setShowOrders(false)
+                    setTab('chat')
                     void send({ text: 'cancel order ' + order.order_id })
                   }}
+                  reorder={() => void reorder(order.order_id)}
+                  onFeedback={sentiment => void saveFeedback(order, sentiment)}
+                  feedbackSaved={prefs?.taste_notes.find(n => n.dish_id === (order.items?.[0]?.name ? `${order.restaurant_id}:${order.items[0].name}` : order.restaurant_id))?.sentiment}
                   busy={busy}
                 />
               ))
             )}
           </main>
+        ) : tab === 'browse' ? (
+          <Browse
+            profile={profile}
+            cart={cart}
+            busy={busy}
+            initialQuery={browseQuery}
+            selectedRestaurant={browseRestaurant}
+            onSelectRestaurant={setBrowseRestaurant}
+            onAdd={card => void addCard(card)}
+            onEdit={(id,quantity)=>void edit(id,quantity)}
+            errorMessage={error}
+            onAskGenie={prompt => {
+              setTab('chat')
+              void send({ text: prompt })
+            }}
+            onUnauthorized={exit}
+          />
         ) : (
           <Chat
             state={state}
+            cart={cart}
+            profile={profile}
+            context={context}
+            lastUsage={lastUsage}
+            scrollKey={liveOrders.length}
             busy={busy}
             streaming={streaming}
+            lastEventSpeech={lastEventSpeech}
             send={send}
+            onAddCard={card => void addCard(card)}
+            onEditCard={(id, quantity) => void edit(id, quantity)}
+            onViewMenu={card => {
+              setBrowseRestaurant({ id: card.restaurant_id, name: card.restaurant_name })
+              setTab('browse')
+            }}
+            onVisionError={msg => setError(msg)}
             error={error}
             clearError={() => setError('')}
           >
-            {state.pending && !busy && (
+            {state.pending && (
               <Review
                 key={state.pending.id}
                 pending={state.pending}
                 profile={profile}
+                paymentMethod={prefs?.payment_method ?? 'cod'}
+                onPaymentMethod={m => void savePaymentMethod(m)}
+                busy={busy}
                 send={turn => void send(turn)}
               />
             )}
             {groupMessage && <p role="status" className="limits">{groupMessage}</p>}
-            {liveOrders.map(liveChatOrder=>(
+            {liveOrders.length > 0 && <small className="demo live-conn"><i />Order updates: {connection}</small>}
+            {liveOrders.map(liveChatOrder => (
               <Timeline
-                key={liveChatOrder.order_id} order={liveChatOrder}
+                key={liveChatOrder.order_id}
+                order={liveChatOrder}
                 cancel={() => void send({ text: 'cancel order ' + liveChatOrder.order_id })}
+                reorder={() => void reorder(liveChatOrder.order_id)}
+                onFeedback={sentiment => void saveFeedback(liveChatOrder, sentiment)}
+                feedbackSaved={prefs?.taste_notes.find(n => n.dish_id === (liveChatOrder.items?.[0]?.name ? `${liveChatOrder.restaurant_id}:${liveChatOrder.items[0].name}` : liveChatOrder.restaurant_id))?.sentiment}
                 busy={busy}
               />
             ))}
@@ -315,21 +600,28 @@ function Workspace({
         )}
       </section>
 
+      {mobileCart && <div className="basket-backdrop" aria-hidden="true" onClick={() => setMobileCart(false)} />}
       <div className={'basket-wrap' + (mobileCart ? ' open' : '')}>
         <Basket
           groupRef={groupRef}
+          groupSummary={groupSummary}
+          onGroupSummary={setGroupSummary}
+          onGuestAdded={handleGuestAdded}
           cart={cart}
           refresh={refresh}
+          onUnauthorized={exit}
           profile={profile}
           busy={busy}
+          hasPending={Boolean(state.pending)}
           edit={(id, q) => void edit(id, q)}
           explore={() => {
-            setShowOrders(false)
+            setBrowseQuery('')
+            setBrowseRestaurant(null)
+            setTab('browse')
             setMobileCart(false)
-            void send({ text: 'What else can I get from another restaurant?' })
           }}
           review={() => {
-            setShowOrders(false)
+            setTab('chat')
             setMobileCart(false)
             void send({ text: 'review cart' })
           }}
@@ -340,8 +632,45 @@ function Workspace({
         />
       </div>
 
-      <JoinCart />
+      {selectLocation && <Modal title="Delivery details" close={()=>setSelectLocation(false)}>
+        <div className="delivery-settings stack">
+          <div className="stack compact">
+            <strong>Deliver to</strong>
+            {!activeAddressId && <div className="address-choice selected">
+              <MapPin size={18}/><span>Current address<small>{profile.address}, {profile.city}</small></span><Check size={17}/>
+            </div>}
+            {prefs?.saved_addresses.map(a=>{
+              const Icon = a.id==='home' ? Home : a.id==='work' ? Briefcase : MapPin
+              return <button type="button" key={a.id} className={'address-choice'+(a.id===activeAddressId?' selected':'')}
+                aria-pressed={a.id===activeAddressId} disabled={busy}
+                onClick={()=>a.id===activeAddressId ? setSelectLocation(false) : void applyPreference({address_id:a.id})}>
+                <Icon size={18}/><span>{a.label}<small>{a.address}{!a.address.includes(a.city) && ', '+a.city}</small></span>
+                {a.id===activeAddressId && <Check size={17}/>}
+              </button>
+            })}
+          </div>
+          <button className="link" disabled={busy} onClick={()=>{
+            setSelectLocation(false);setProfileError('');setModal(true)
+          }}>Edit address and profile</button>
+          {prefs && prefs.saved_profiles.length>0 && <label>Household profile
+            <select value={activeProfileId} disabled={busy} onChange={e=>{
+              if(e.target.value) void applyPreference({profile_id:e.target.value})
+            }}>
+              {!activeProfileId && <option value="">Custom profile</option>}
+              {prefs.saved_profiles.map(p=><option key={p.id} value={p.id}>{p.name} · {p.diet} · {rupees(p.budget)}</option>)}
+            </select>
+          </label>}
+          <small>Changing the address or profile requires a fresh order review.</small>
+          {error && <p role="alert" className="error">{error}</p>}
+        </div>
+      </Modal>}
+      <JoinCart browseOwn={query=>{
+        setBrowseQuery(query)
+        setTab('browse')
+        setMobileCart(false)
+      }}/>
       {connecting && <Assistants close={() => setConnecting(false)} />}
+      {inspecting && <Inspector close={() => setInspecting(false)} />}
       {modal && (
         <EditProfile
           cities={cities}

@@ -4,14 +4,19 @@ import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/
 import {
   CallToolRequestSchema,
   ErrorCode,
+  GetPromptRequestSchema,
+  ListPromptsRequestSchema,
+  ListResourcesRequestSchema,
   ListToolsRequestSchema,
   McpError,
+  ReadResourceRequestSchema,
   type Tool,
 } from '@modelcontextprotocol/sdk/types.js'
 import { z } from 'zod'
-import { authenticate, createUser, evalProfile, issue } from './accounts.ts'
-import { inputs, outputs, runTool, type Channel, type ToolName } from './commerce/index.ts'
+import { authenticate, createUser, evalProfile, getProfile, issue } from './accounts.ts'
+import { inputs, listUserOrders, outputs, runTool, type Channel, type ToolName } from './commerce/index.ts'
 import { Fault } from './errors.ts'
+import { registerOAuth } from './oauth.ts'
 import { allowedOrigins, limit, localOrigin, origin } from './web-auth.ts'
 
 const descriptions: Record<ToolName, string> = {
@@ -48,61 +53,66 @@ const tools = (Object.keys(inputs) as ToolName[]).map(name => ({
   },
 }))
 
-function errorPayload(code: string): { code: string; recovery: string; details?: Record<string, string> } {
+function errorPayload(
+  code: string,
+  extraDetails?: Record<string, string>
+): { code: string; recovery: string; details?: Record<string, string> } {
+  const merge = (base?: Record<string, string>) =>
+    base || extraDetails ? { ...base, ...extraDetails } : undefined
   switch (code) {
     case 'ALLERGEN_CONFLICT':
       return {
         code,
         recovery: 'This dish contains a forbidden allergen. Search for allergen-safe alternatives without relaxing profile allergies.',
-        details: { constraint: 'allergen' },
+        details: merge({ constraint: 'allergen' }),
       }
     case 'ALLERGEN_UNKNOWN':
       return {
         code,
         recovery: 'Allergen metadata is missing for this dish, so it is blocked fail-closed. Choose a dish with verified allergen metadata.',
-        details: { constraint: 'allergen_metadata' },
+        details: merge({ constraint: 'allergen_metadata' }),
       }
     case 'DIET_CONFLICT':
       return {
         code,
         recovery: 'This dish does not satisfy the active dietary requirement. Search using the required diet filter.',
-        details: { constraint: 'diet' },
+        details: merge({ constraint: 'diet' }),
       }
     case 'BUDGET_EXCEEDED':
       return {
         code,
         recovery: 'Total including the ₹20 delivery fee exceeds the active budget cap. Choose a lower-priced dish or smaller quantity.',
-        details: { constraint: 'budget' },
+        details: merge({ constraint: 'budget' }),
       }
     case 'ETA_EXCEEDED':
       return {
         code,
         recovery: 'Estimated delivery time exceeds the active ETA limit. Search for closer or faster kitchens.',
-        details: { constraint: 'eta' },
+        details: merge({ constraint: 'eta' }),
       }
     case 'RESTAURANT_CLOSED':
       return {
         code,
         recovery: 'This restaurant is currently closed. Call search_restaurants to find an open alternative in the user city.',
-        details: { constraint: 'open_status' },
+        details: merge({ constraint: 'open_status' }),
       }
     case 'RESTAURANT_CONFLICT':
       return {
         code,
         recovery: 'To keep both restaurants, call add_to_cart with allow_split=true and show the separate delivery fee at review.',
-        details: { constraint: 'split_delivery' },
+        details: merge({ constraint: 'split_delivery' }),
       }
     case 'OUTSIDE_CITY':
       return {
         code,
         recovery: 'Only restaurants in the authenticated user city can be ordered from. Omit city or match the user city.',
-        details: { constraint: 'city' },
+        details: merge({ constraint: 'city' }),
       }
     case 'HIGH_VALUE_CONFIRMATION_REQUIRED':
       return {
         code,
         recovery: 'Request a distinct approval, then acknowledge the original quote via preview_order with acknowledge_confirmation_id and acknowledge_high_value=true.',
-        details: { constraint: 'high_value_threshold' },
+        details: merge({ constraint: 'high_value_threshold' }),
       }
     case 'CONFIRMATION_EXPIRED':
     case 'STALE_PREVIEW':
@@ -110,11 +120,57 @@ function errorPayload(code: string): { code: string; recovery: string; details?:
       return {
         code,
         recovery: 'Read the current cart with view_cart and request a fresh preview_order and user approval.',
+        ...(merge() ? { details: merge() } : {}),
+      }
+    case 'CANCEL_TOO_LATE':
+      return {
+        code,
+        recovery: 'The order has progressed beyond the cancellable stages (PLACED or ACCEPTED). Call track_order to show its current status.',
+        details: merge({ constraint: 'cancel_window' }),
+      }
+    case 'DISH_NOT_FOUND':
+      return {
+        code,
+        recovery: 'Use search_restaurants or get_menu to obtain a valid dish_id in the user city.',
+        ...(merge() ? { details: merge() } : {}),
+      }
+    case 'RESTAURANT_NOT_FOUND':
+      return {
+        code,
+        recovery: 'Use search_restaurants to obtain a valid open restaurant_id in the user city.',
+        ...(merge() ? { details: merge() } : {}),
+      }
+    case 'INVALID_CONFIRMATION':
+      return {
+        code,
+        recovery: 'Call preview_order to obtain a valid confirmation_id for the current cart and present the quote before placing.',
+        ...(merge() ? { details: merge() } : {}),
+      }
+    case 'EMPTY_CART':
+      return {
+        code,
+        recovery: 'Add at least one eligible dish with add_to_cart before calling preview_order.',
+        ...(merge() ? { details: merge() } : {}),
+      }
+    case 'QUANTITY_LIMIT':
+      return {
+        code,
+        recovery: 'Quantities must be integers between 1 and 20 per dish.',
+        ...(merge() ? { details: merge() } : {}),
+      }
+    case 'CONFLICTING_CAPS':
+      return {
+        code,
+        recovery: 'Do not pass conflicting values for alias fields (max_price/max_price_inr, max_eta/max_eta_minutes, or spice/spice_level).',
+        ...(merge() ? { details: merge() } : {}),
       }
     case 'INVALID_ARGUMENTS':
       return {
         code,
-        recovery: 'Check the advertised input schema and resubmit valid fields.',
+        recovery: extraDetails?.invalid_fields
+          ? `Check invalid fields (${extraDetails.invalid_fields}) against the advertised input schema and resubmit.`
+          : 'Check the advertised input schema and resubmit valid fields.',
+        ...(merge() ? { details: merge() } : {}),
       }
     case 'SERVICE_ERROR':
       return {
@@ -125,14 +181,120 @@ function errorPayload(code: string): { code: string; recovery: string; details?:
       return {
         code,
         recovery: 'Check the request and current state. Keep all profile and cart constraints.',
+        ...(merge() ? { details: merge() } : {}),
       }
   }
 }
 
+const MCP_RESOURCES = [
+  {
+    uri: 'twiggy://profile/limits',
+    name: 'Active safety & budget limits',
+    description: 'Server-enforced city, diet, allergen exclusions, budget, and policy version (no address or secrets).',
+    mimeType: 'application/json',
+  },
+  {
+    uri: 'twiggy://cart/current',
+    name: 'Current shopping cart',
+    description: 'Live cart items, version, fees, total, ETA, and eligibility flags.',
+    mimeType: 'application/json',
+  },
+  {
+    uri: 'twiggy://orders/active',
+    name: 'Recent simulated orders',
+    description: 'Up to five recent orders with live simulated lifecycle status.',
+    mimeType: 'application/json',
+  },
+]
+
+const MCP_PROMPTS = [
+  {
+    name: 'order-within-budget',
+    description: 'Search safe open restaurants for a craving, add the best match, and preview before confirmation.',
+    arguments: [
+      { name: 'craving', description: 'Dish or cuisine craving', required: true },
+      { name: 'max_budget_inr', description: 'All-in INR budget cap', required: false },
+      { name: 'max_eta_minutes', description: 'Max delivery ETA in minutes', required: false },
+    ],
+  },
+  {
+    name: 'safe-meal-discovery',
+    description: 'Read-only discovery respecting profile diet and allergen exclusions.',
+    arguments: [
+      { name: 'meal_type', description: 'breakfast, lunch, snack, or dinner', required: true },
+      { name: 'spice', description: 'mild, medium, or hot', required: false },
+    ],
+  },
+]
+
 // Each request gets its own authenticated principal and a stateless SDK transport.
 function createMcp(userId: string, channel: Channel) {
-  const server = new Server({ name: 'twiggy-genie', version: '0.1.0' }, { capabilities: { tools: {} } })
+  const server = new Server(
+    { name: 'twiggy-genie', version: '0.1.0' },
+    { capabilities: { tools: {}, resources: {}, prompts: {} } }
+  )
   server.setRequestHandler(ListToolsRequestSchema, () => ({ tools }))
+  server.setRequestHandler(ListResourcesRequestSchema, () => ({ resources: MCP_RESOURCES }))
+  server.setRequestHandler(ReadResourceRequestSchema, async ({ params }) => {
+    if (params.uri === 'twiggy://profile/limits') {
+      const p = await getProfile(userId)
+      const safe = {
+        city: p.city,
+        diet: p.diet,
+        allergens: p.allergens,
+        budget_inr: Number(p.budget),
+        policy_version: p.policy_version,
+      }
+      return { contents: [{ uri: params.uri, mimeType: 'application/json', text: JSON.stringify(safe) }] }
+    }
+    if (params.uri === 'twiggy://cart/current') {
+      const cart = await runTool(userId, 'view_cart', {}, channel)
+      return { contents: [{ uri: params.uri, mimeType: 'application/json', text: JSON.stringify(cart) }] }
+    }
+    if (params.uri === 'twiggy://orders/active') {
+      const orders = (await listUserOrders(userId)).slice(0, 5)
+      return { contents: [{ uri: params.uri, mimeType: 'application/json', text: JSON.stringify({ orders }) }] }
+    }
+    throw new McpError(ErrorCode.InvalidParams, 'Unknown resource URI')
+  })
+  server.setRequestHandler(ListPromptsRequestSchema, () => ({ prompts: MCP_PROMPTS }))
+  server.setRequestHandler(GetPromptRequestSchema, ({ params }) => {
+    const args = params.arguments ?? {}
+    if (params.name === 'order-within-budget') {
+      const craving = String(args.craving ?? '').trim() || 'something tasty'
+      const budget = args.max_budget_inr ? ` under ₹${args.max_budget_inr}` : ''
+      const eta = args.max_eta_minutes ? ` within ${args.max_eta_minutes} minutes` : ''
+      return {
+        description: 'Safe guarded ordering flow',
+        messages: [
+          {
+            role: 'user',
+            content: {
+              type: 'text',
+              text: `Read twiggy://profile/limits, search open restaurants for "${craving}"${budget}${eta}, add the best safe match to cart, and call preview_order. Wait for explicit human confirmation before calling place_order.`,
+            },
+          },
+        ],
+      }
+    }
+    if (params.name === 'safe-meal-discovery') {
+      const meal = String(args.meal_type ?? 'dinner')
+      const spice = args.spice ? ` with ${args.spice} spice` : ''
+      return {
+        description: 'Read-only safe meal discovery',
+        messages: [
+          {
+            role: 'user',
+            content: {
+              type: 'text',
+              text: `Using read-only tools only, suggest 3 eligible ${meal} options${spice} respecting twiggy://profile/limits. Do not call add_to_cart or preview_order.`,
+            },
+          },
+        ],
+      }
+    }
+    throw new McpError(ErrorCode.InvalidParams, 'Unknown prompt')
+  })
   server.setRequestHandler(CallToolRequestSchema, async ({ params }) => {
     if (!Object.hasOwn(inputs, params.name)) {
       throw new McpError(ErrorCode.InvalidParams, 'Unknown tool')
@@ -141,10 +303,21 @@ function createMcp(userId: string, channel: Channel) {
       const result = await runTool(userId, params.name as ToolName, params.arguments ?? {}, channel)
       return { content: [{ type: 'text', text: JSON.stringify(result) }], structuredContent: result }
     } catch (error) {
+      if (!(error instanceof Fault)) {
+        const err = error as { name?: string; code?: string; message?: string }
+        console.error(JSON.stringify({
+          event: 'mcp_tool_error',
+          tool: params.name,
+          error_name: err?.name ?? 'UnknownError',
+          pg_code: typeof err?.code === 'string' ? err.code : undefined,
+          message: String(err?.message ?? '').slice(0, 200),
+        }))
+      }
       const code = error instanceof Fault ? error.code : 'SERVICE_ERROR'
+      const details = error instanceof Fault ? error.details : undefined
       return {
         isError: true,
-        content: [{ type: 'text', text: JSON.stringify(errorPayload(code)) }],
+        content: [{ type: 'text', text: JSON.stringify(errorPayload(code, details)) }],
       }
     }
   })
@@ -153,10 +326,11 @@ function createMcp(userId: string, channel: Channel) {
 
 const inspectorOrigins = new Set([
   ...allowedOrigins,
-  ...(process.env.NODE_ENV === 'production' ? [] : ['http://localhost:6274', 'http://127.0.0.1:6274']),
+  ...(process.env.MCP_ALLOW_LOCAL_INSPECTOR === '0' ? [] : ['http://localhost:6274', 'http://127.0.0.1:6274']),
 ])
 
 export function registerMcp(app: Express) {
+  registerOAuth(app)
   app.post('/api/eval/token', limit(90), async (req, res) => {
     if (!req.is('application/json')) throw new Fault('JSON_REQUIRED', 415)
     const user = await createUser(evalProfile.parse(req.body))
@@ -181,7 +355,7 @@ export function registerMcp(app: Express) {
       res.status(204).end()
       return
     }
-    const token = /^Bearer ([\w-]{43})$/i.exec(req.get('Authorization') ?? '')?.[1]
+    const token = /^Bearer\s+([\w-]{43})\s*$/i.exec(req.get('Authorization') ?? '')?.[1]
     const internal = origin !== localOrigin && req.headers.host === new URL(localOrigin).host
     const actor = await authenticate(token, internal ? ['genie'] : ['mcp', 'assistant', 'genie'])
     if (req.method !== 'POST') {

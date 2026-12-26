@@ -1,0 +1,66 @@
+.workspace-header .header-actions{display:flex;gap:8px;align-items:center}
+.header-location{padding:8px 12px;font-size:14px}
+.friend-search,.personal-order{padding:12px 14px;border-radius:14px;background:var(--soft)}
+.friend-search{max-width:420px}
+.delivery-settings{padding-top:18px}
+.address-choice{display:flex;align-items:center;gap:12px;text-align:left;font-weight:600;padding:14px;border:1px solid var(--line);border-radius:14px}
+.address-choice:hover{background:var(--soft)}
+.address-choice span{flex:1;overflow-wrap:anywhere}
+.address-choice small{display:block;font-weight:400}
+.address-choice.selected{background:#eef3e7;color:#31452d;border-color:#b9ceb0}
+.delivery-preview{padding:0;overflow:hidden;flex:none;min-width:0}
+.delivery-toggle{display:flex;flex-direction:column;align-items:stretch;text-align:left;gap:10px;padding:15px 18px 14px;width:100%;font-size:15px}
+.delivery-toggle-top{display:flex;align-items:center;gap:10px;width:100%}
+.delivery-toggle:hover{background:var(--soft)}
+.delivery-toggle:focus-visible{outline-offset:-4px}
+.delivery-title{flex:1;min-width:0;overflow-wrap:anywhere}
+.delivery-title span{margin-left:5px;font-size:14px;color:var(--muted)}
+.delivery-price{font-weight:700;font-variant-numeric:tabular-nums}
+.delivery-chevron{color:var(--muted);transition:transform .2s}
+.delivery-toggle[aria-expanded=true] .delivery-chevron{transform:rotate(180deg)}
+.rider-update{display:flex;gap:12px;align-items:center;padding:0;width:100%}
+.rider-icon{display:grid;place-items:center;background:#f9e7d7;color:var(--brand-dark);width:40px;height:40px;flex:none;border-radius:50%}
+.rider-bubble{position:relative;background:#eeebdf;border-radius:13px;padding:9px 13px;font-size:14px;line-height:1.45}
+.rider-bubble:before{content:'';position:absolute;width:10px;height:10px;top:calc(50% - 5px);left:-4px;background:inherit;transform:rotate(45deg)}
+.rider-bubble b{color:var(--green);display:block;font-size:13px;line-height:18px}
+.out_for_delivery .rider-icon,.delivered .rider-icon{background:var(--green);color:white}
+.out_for_delivery .rider-bubble,.delivered .rider-bubble{background:#e6efdb}
+.cancelled .rider-bubble b{color:var(--brand-dark)}
+.delivery-details{margin:0 18px;padding:13px 0 16px;border-top:1px solid var(--line)}
+.delivery-lines{font-size:14px}
+.delivery-lines .spread>span:last-child{white-space:nowrap;font-variant-numeric:tabular-nums}
+.delivery-preview ol{gap:10px}
+.delivery-preview li{position:relative}
+.delivery-preview li:not(:last-child)::after{content:'';position:absolute;left:7px;top:calc(50% + 8px);height:calc(100% - 6px);border-left:2px solid var(--line)}
+.delivery-preview li.done:not([aria-current]):after{border-color:#8eb082}
+.delivery-preview li[aria-current]{font-weight:700}
+.timeline-actions:empty{display:none}
+.orders-view{align-content:start}
+.browse-stepper{flex:none;display:flex;align-items:center;border:1px solid #e1aa93;color:var(--brand-dark);background:var(--paper);border-radius:11px}
+.browse-stepper button{display:grid;place-items:center;min-height:34px;width:32px;border-radius:10px}
+.browse-stepper button:enabled:hover{background:#f9e7d7}
+.browse-stepper output{min-width:21px;text-align:center;font-size:14px;font-weight:700;font-variant-numeric:tabular-nums}
+@media(prefers-reduced-motion:no-preference){
+  .rider-bubble{animation:delivery-arrived .28s ease-out}
+  .out_for_delivery .rider-icon svg{animation:rider-roll 1.35s ease-in-out infinite alternate}
+  @keyframes delivery-arrived{from{opacity:0;transform:translateX(-6px)}}
+  @keyframes rider-roll{from{transform:translateX(-2px)}to{transform:translateX(2px) translateY(-1px)}}
+}
+@media(max-width:1120px){.browse-controls{grid-template-columns:repeat(2,minmax(0,1fr))}.browse-search{grid-column:1/-1}}
+@media(max-width:800px){
+  .workspace-header .header-location{display:inline-flex;padding:6px 8px;font-size:13px;gap:4px}
+  .workspace-header .header-actions{gap:5px}
+  .browse-stepper button{min-height:40px;width:35px}
+  .delivery-toggle{padding:12px;gap:6px}
+  .delivery-title span{display:block;margin:2px 0 0;font-size:13px}
+  .rider-update{padding:0;gap:9px}
+  .rider-bubble{font-size:13px}
+  .delivery-details{margin:0 12px}
+}
+@media(max-width:545px){
+  .workspace-header>div:first-child{display:none}
+  .workspace-header .header-actions{width:100%;justify-content:space-between}
+  .kitchen-card header{flex-wrap:wrap}
+  .browse-head h1{font-size:23px}
+  .browse-controls select{min-width:0}
+}

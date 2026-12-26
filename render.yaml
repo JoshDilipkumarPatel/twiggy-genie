@@ -1,0 +1,29 @@
+# Render Blueprint for single-replica Twiggy Genie deployment.
+# Mount or supply TWIGGY_OFFICIAL_ZIP when running the one-time setup job:
+#   node src/setup.ts
+services:
+  - type: web
+    name: twiggy-genie
+    runtime: docker
+    plan: starter
+    numInstances: 1
+    healthCheckPath: /ready
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: TWIGGY_BIND_ALL
+        value: "1"
+      - key: TRUST_PROXY
+        value: "1"
+      - key: GENIE_PROVIDER
+        value: offline
+      - key: PUBLIC_ORIGIN
+        sync: false
+      - key: DATABASE_URL
+        fromDatabase:
+          name: twiggy-genie-db
+          property: connectionString
+
+databases:
+  - name: twiggy-genie-db
+    plan: basic-256mb

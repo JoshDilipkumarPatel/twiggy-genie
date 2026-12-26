@@ -1,12 +1,12 @@
-import { useEffect, useRef, useState, type ReactNode } from 'react'
-import { ArrowRight, ChevronRight, LogOut, MapPin, X } from 'lucide-react'
+import { useEffect, useId, useRef, useState, type ReactNode } from 'react'
+import { ArrowRight, ChevronRight, LogOut, MapPin, Sparkles, X } from 'lucide-react'
 import { CANONICAL_ALLERGENS } from '../src/policy-constants.ts'
 import { api, explain, type Cities, type Profile } from './api.ts'
 
 export const icon = new URL('./icon.svg', import.meta.url).href
 export const artwork = new URL('./tiffin.svg', import.meta.url).href
 export const diets: Record<string, string> = {
-  veg: 'Vegetarian', jain: 'Jain', eggetarian: 'Eggetarian', nonveg: 'Nonveg'
+  veg: 'Vegetarian', jain: 'Jain', eggetarian: 'Eggetarian', nonveg: 'Non-veg'
 }
 
 export function Brand() {
@@ -15,12 +15,13 @@ export function Brand() {
 
 export function Modal({ title, close, children }: {title: string, close: () => void, children: ReactNode}) {
   const ref = useRef<HTMLDialogElement>(null)
+  const titleId = useId()
   useEffect(() => {
     if (ref.current && !ref.current.open) ref.current.showModal()
   }, [])
-  return <dialog ref={ref} aria-labelledby="dialog-title" onClose={close}>
+  return <dialog ref={ref} aria-labelledby={titleId} onClose={close}>
     <div className="spread modal-heading">
-      <h2 id="dialog-title">{title}</h2>
+      <h2 id={titleId}>{title}</h2>
       <button type="button" className="icon" aria-label="Close" onClick={() => ref.current?.close()}><X /></button>
     </div>
     {children}
@@ -47,13 +48,13 @@ function Fields({ cities, initial }: { cities: Cities, initial?: Profile }) {
           {Object.keys(cities).map(name => <option key={name}>{name}</option>)}
         </select>
       </label>
-      <label>Simulated address
+      <label>Delivery address
         <input key={city} name="address" required minLength={3} maxLength={240} defaultValue={location.address} />
       </label>
     </div>
     <details className="location" onInvalidCapture={event => { event.currentTarget.open = true }}>
       <summary><MapPin size={16}/> Delivery coordinates <ChevronRight size={16}/></summary>
-      <p className="small">The demo uses this point for delivery estimates. Changing city resets the example address.</p>
+      <p className="small">Delivery estimates are calculated from this point. Changing city resets the example address.</p>
       <div className="row-fields" key={city}>
         <label>Latitude<input type="number" name="latitude" required min={-90} max={90} step="any" defaultValue={location.latitude}/></label>
         <label>Longitude<input type="number" name="longitude" required min={-180} max={180} step="any" defaultValue={location.longitude}/></label>
@@ -79,7 +80,7 @@ function Fields({ cities, initial }: { cities: Cities, initial?: Profile }) {
       </div>
     </fieldset>
     <label className="remember">
-      <input type="checkbox" name="remember" defaultChecked={initial?.remember}/>
+      <input type="checkbox" name="remember" defaultChecked={initial ? initial.remember : true}/>
       <span>Remember my favourites<small>Use delivered orders to suggest my usual.</small></span>
     </label>
   </div>
@@ -94,11 +95,48 @@ function profileFrom(data: FormData): Profile {
   }
 }
 
+const demoPresets = [
+  { label: 'Bengaluru · Veg · Peanut', detail: '₹500 budget', city: 'Bengaluru', diet: 'veg', allergens: ['peanut'], budget: 500 },
+  { label: 'Bengaluru · High-value', detail: '₹3,000 budget', city: 'Bengaluru', diet: 'veg', allergens: ['peanut'], budget: 3000 },
+  { label: 'Delhi · Non-veg', detail: '₹500 · recovery', city: 'Delhi', diet: 'nonveg', allergens: [], budget: 500 },
+  { label: 'Mumbai · Jain · Tree nut', detail: '₹500 budget', city: 'Mumbai', diet: 'jain', allergens: ['tree_nut'], budget: 500 },
+]
+
 export function Access({cities, enter, notice}: { cities: Cities, enter: (p: Profile) => void, notice: string }) {
   const [signup, setSignup] = useState(false)
   const [error, setError] = useState(notice)
   const [busy, setBusy] = useState(false)
+  const hasGroupInvite = location.hash.startsWith('#group=')
   const title = signup ? 'Create account' : 'Log in'
+  async function launchDemo(preset: (typeof demoPresets)[number]) {
+    if (busy || !cities[preset.city]) return
+    setBusy(true)
+    setError('')
+    try {
+      const [lat, lon] = cities[preset.city]
+      const suffix = crypto.randomUUID().slice(0, 8)
+      const password = 'Demo-' + crypto.randomUUID()
+      const profile = await api<Profile>('auth/register', {
+        email: `demo-${suffix}@example.test`,
+        password,
+        profile: {
+          city: preset.city,
+          address: '12, Mango Lane (fictional)',
+          latitude: Number((lat + 0.0002).toFixed(5)),
+          longitude: Number((lon - 0.0002).toFixed(5)),
+          diet: preset.diet,
+          allergens: preset.allergens,
+          budget: preset.budget,
+          remember: true,
+        },
+      })
+      enter(profile)
+    } catch (cause) {
+      setError(explain(cause))
+    } finally {
+      setBusy(false)
+    }
+  }
   async function submit(data: FormData) {
     if (busy) return
     setBusy(true)
@@ -131,7 +169,6 @@ export function Access({cities, enter, notice}: { cities: Cities, enter: (p: Pro
         void submit(new FormData(event.currentTarget))
       }}>
         <div className="stack compact">
-          <div className="kicker">Food ordering demo</div>
           <h2>{signup ? 'Your first order starts here.' : 'Welcome back.'}</h2>
           <p>{signup ? 'Got an account?' : 'New to Twiggy?'}{' '}
             <button className="link" type="button" disabled={busy} onClick={() => {
@@ -140,6 +177,8 @@ export function Access({cities, enter, notice}: { cities: Cities, enter: (p: Pro
             }}>{signup ? 'Log in' : 'Create account'}</button>
           </p>
         </div>
+        {location.hash.startsWith('#dish=') && <p className="invite-banner" role="status">Sign in to check a shared dish against your own profile. Nothing will be added automatically.</p>}
+        {hasGroupInvite && <p className="invite-banner" role="status">Sign in or pick a quick-start profile in the host’s city to join this group order.</p>}
         <label>Email
           <input name="email" type="email" autoComplete="username" required maxLength={254} placeholder="name@example.test"/>
         </label>
@@ -150,7 +189,18 @@ export function Access({cities, enter, notice}: { cities: Cities, enter: (p: Pro
         {signup && <Fields cities={cities}/>}
         {error && <p className="error" role="alert">{error}</p>}
         <button className="primary" disabled={busy}>{busy ? 'One moment…' : title} <ArrowRight size={20}/></button>
-        <small>Use fictional details and a unique demo password. No real payments or deliveries.</small>
+        {!signup && <div className="demo-presets stack compact">
+          <small><Sparkles size={14}/> Quick-start profiles</small>
+          <div className="preset-grid">
+            {demoPresets.filter(p => Boolean(cities[p.city])).map(preset => (
+              <button key={preset.label} type="button" className="preset-chip" disabled={busy} onClick={() => void launchDemo(preset)}>
+                <strong>{preset.label}</strong>
+                <small>{preset.detail}</small>
+              </button>
+            ))}
+          </div>
+        </div>}
+        <small>Your diet, allergen, and budget rules are enforced on every order.</small>
       </form>
     </section>
   </main>

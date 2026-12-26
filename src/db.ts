@@ -4,6 +4,11 @@ import { localConfig } from './local-db.ts'
 
 const ALLOWED_QUERY_PARAMS = new Set([
   'sslmode',
+  'sslrootcert',
+  'sslnegotiation',
+  'uselibpqcompat',
+  'target_session_attrs',
+  'pool_mode',
   'channel_binding',
   'options',
   'pgbouncer',
@@ -38,9 +43,15 @@ export function parseDatabaseConfig(databaseUrl: string) {
   const caPath = process.env.PGSSLROOTCERT
   const ca = caInline ? caInline.replaceAll('\\n', '\n') : caPath ? readFileSync(caPath, 'utf8') : undefined
 
+  const privateInternalHost =
+    process.env.DATABASE_SSL_INTERNAL === 'off' &&
+    !sslmode &&
+    (url.hostname.endsWith('.internal') || url.hostname.endsWith('.flycast'))
   const ssl = sslmode === 'no-verify'
     ? (() => { throw Error('DATABASE_URL sslmode=no-verify is rejected') })()
-    : { rejectUnauthorized: true, ...(ca ? { ca } : {}) }
+    : privateInternalHost
+      ? false
+      : { rejectUnauthorized: true, ...(ca ? { ca } : {}) }
 
   const options = url.searchParams.get('options') ?? undefined
   return {
@@ -59,13 +70,13 @@ if (process.env.NODE_ENV === 'production' && !databaseUrl) {
   throw Error('Production requires DATABASE_URL')
 }
 
-function databaseConfig() {
+export function getDatabaseConfig() {
   if (!databaseUrl) return localConfig()
   return parseDatabaseConfig(databaseUrl)
 }
 
 export const pool = new pg.Pool({
-  ...databaseConfig(),
+  ...getDatabaseConfig(),
   max: 20,
   connectionTimeoutMillis: 5000,
   statement_timeout: 10000,

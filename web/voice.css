@@ -3,9 +3,15 @@
 .voice-panel { order: -1; flex: 0 0 100%; min-width: 0; padding: 4px 6px 12px; border-bottom: 1px solid var(--line); }
 .voice-heading, .voice-heading strong, .voice-end { display: flex; align-items: center; gap: 8px; }
 .voice-heading { justify-content: space-between; font-size: 14px; color: var(--brand-dark); }
+.voice-actions { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.voice-chip { display: inline-flex; align-items: center; gap: 4px; padding: 4px 10px; border-radius: 999px; border: 1px solid var(--line); background: var(--paper); color: var(--ink); font-size: 12px; font-weight: 600; }
+.voice-chip:hover { background: var(--soft); }
+.voice-chip.active { background: #e9eddf; border-color: #8eb082; color: #31452d; }
+.voice-quick { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+.voice-trace { display: flex; flex-wrap: wrap; gap: 5px; margin-top: 6px; }
 .voice-heading span { width: 8px; height: 8px; border-radius: 50%; background: currentColor; box-shadow: 0 0 0 4px #c44b2719; }
 .voice-end { padding: 6px 11px; border-radius: 18px; background: #f8e5dc; color: #903818; font-size: 13px; }
-.voice-panel p { overflow-wrap: anywhere; font-size: 14px; line-height: 20px; max-height: 60px; overflow: auto; }
+.voice-panel p { overflow-wrap: anywhere; font-size: 14px; line-height: 20px; max-height: 110px; overflow: auto; }
 .voice-panel small { display: block; font-size: 12px; margin-top: 4px; color: var(--muted); }
 .voice-wave { display: flex; align-items: center; justify-content: space-between; height: 38px; gap: 1px; color: var(--brand); }
 .voice-wave i { height: 3px; width: 4px; background: currentColor; border-radius: 6px; transition: height 75ms linear; }

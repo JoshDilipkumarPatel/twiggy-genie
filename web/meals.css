@@ -1,0 +1,79 @@
+.rail{overflow-y:auto;scrollbar-width:thin}
+.meals{display:flex;flex-direction:column;overflow:auto;min-width:0;padding:22px clamp(14px,2vw,32px) 50px;gap:16px;scrollbar-width:thin}
+.meals>*{flex-shrink:0}
+.meals h2{font-size:clamp(22px,2vw,30px);letter-spacing:-.9px;line-height:1.2}
+.meals h3{font-size:17px;line-height:1.35;letter-spacing:-.35px}
+.meals p{font-size:14px;color:var(--muted);line-height:1.55}
+.meals small,.meal-banner small{display:block;font-size:12px;color:var(--muted)}
+.meal-banner{display:flex;align-items:center;justify-content:space-between;background:var(--green-soft);border-radius:20px;padding:22px 24px;gap:12px}
+.meal-banner img{width:27%;max-width:164px}
+.meal-banner h2{margin:6px 0}
+.meal-banner strong{color:var(--green);font-size:30px;text-align:center}
+.meal-block{border:1px solid var(--line);background:var(--paper);border-radius:18px;padding:20px;display:grid;grid-template-columns:minmax(0,1fr);gap:13px;align-content:start}
+.meals summary,.kitchen-request summary{font-weight:650;cursor:pointer}
+.meals summary:hover{color:var(--brand)}
+.meal-link{text-align:left;color:var(--brand-dark);font-weight:600;font-size:14px}
+.meal-link:hover{text-decoration:underline}
+.meal-line{display:grid;gap:7px;grid-template-columns:minmax(0,1fr) 82px 31px}
+.meal-line button,.dish-tile .spread button{font-size:22px}
+.meal-fields,.meal-deck,.meal-options{display:grid;gap:12px;grid-template-columns:repeat(2,minmax(0,1fr))}
+.meal-deck{grid-template-columns:repeat(auto-fit,minmax(min(238px,100%),1fr))}
+.meals label{min-width:0;font-size:13px}
+.meal-row,.meal-check,.meal-pills{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.meal-row{justify-content:space-between;font-size:14px}
+.meal-row>*{min-width:0;overflow-wrap:anywhere}
+.meal-row>div{flex:1 1 135px}
+.meal-row>input{width:105px}
+.meal-row>select{flex:1;min-width:115px}
+.meal-options{grid-template-columns:repeat(auto-fit,minmax(min(132px,100%),1fr));gap:8px}
+.meal-options button{display:grid;text-align:left;gap:4px;padding:13px;border:1px solid var(--line);border-radius:15px;font-size:13px;font-weight:650;background:var(--card)}
+.meal-options button strong{font-size:clamp(20px,2vw,26px)}
+.meal-options button[aria-pressed=true]{background:#153d31;color:white;border-color:#123d30}
+.meal-options button[aria-pressed=true] span{color:#ffdb83}
+.meal-tip,.meal-alert{padding:13px 15px;border-radius:12px;background:#fcebc5;color:#57411a;font-size:14px;text-align:left}
+.meal-alert{background:var(--danger-soft);color:var(--danger)}
+.meals [role=status]{position:relative;box-shadow:var(--shadow-sm)}
+.meal-pills button{padding:7px 11px;border-radius:22px;background:var(--paper);border:1px solid var(--line);font-size:13px}
+.meal-pills button[aria-pressed=true],.meals button.secondary[aria-pressed=true]{background:var(--green);color:white}
+.meals button:not(:disabled):hover{box-shadow:var(--shadow-sm);filter:brightness(.96)}
+.meals textarea{min-height:165px;font-size:13px}
+.meals progress{width:100%;accent-color:var(--green)}
+.meals .dish-tile{gap:8px;padding:16px}
+.dish-tile .meal-row button{font-size:13px;min-height:36px;padding:6px 10px}
+.dish-tile .meal-row:last-child{margin-top:auto;align-self:end}
+.dish-tile small{overflow-wrap:anywhere}
+.dish-tile .spread{color:var(--green)}
+.kitchen-request{font-size:13px}
+.kitchen-request label{display:flex;align-items:center;gap:8px;margin:7px 0;font-size:13px}
+.kitchen-request small{display:block;margin-top:6px}
+.kitchen-request input{flex-shrink:0}
+@media(max-width:800px){
+  .meals{padding:16px 13px 36px;gap:12px}
+  .meal-banner,.meal-block{padding:14px}
+  .meal-banner img{max-width:96px}
+  .meal-line{grid-template-columns:minmax(0,1fr) 68px 21px}
+  .meal-line select,.meal-fields select{padding:7px;font-size:13px}
+  .meal-options button{padding:9px;font-size:12px}
+  .meal-options{grid-template-columns:repeat(auto-fit,minmax(min(105px,100%),1fr))}
+}
+@media(max-width:540px){
+  .rail .nav{min-height:42px}
+  .meal-banner img{display:none}
+  .meal-block,.meal-banner{border-radius:13px}
+  .meal-fields{gap:8px}
+  .meal-fields label{font-size:12px}
+}
+.meal-demand{display:grid;grid-template-columns:repeat(7,minmax(0,1fr));gap:6px}
+.meal-demand div{display:grid;text-align:center;font-size:12px;gap:4px}
+.meal-demand meter{height:15px;width:100%;accent-color:var(--green)}
+.meals .meal-row textarea{width:100%}
+.meals input[type=file]{font-size:13px;max-width:100%;margin:8px 0}
+.meals .meal-block select{max-width:100%;min-width:0}
+.meals :is(button,label,p,textarea){overflow-wrap:anywhere}
+.meals .meal-line select{width:100%}
+.meals .meal-check input{flex-shrink:0}
+.meals main{min-width:0}
+.meals .meal-alert{color:var(--danger);background:var(--danger-soft)}
+.meals .meal-tip[role=status]{position:relative}
+.rail .nav{flex-shrink:0}
+@media(max-width:800px){.rail .nav{height:43px}}

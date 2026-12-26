@@ -18,7 +18,9 @@
     "eval": "node scripts/eval.ts",
     "eval:local": "node scripts/eval.ts --local-ranker",
     "eval:nvidia": "node scripts/eval.ts --nvidia",
+    "eval:nvidia-chat": "node scripts/eval.ts --nvidia-chat",
     "eval:tools": "node scripts/eval.ts --local-tools",
+    "redteam": "node scripts/redteam.ts",
     "test:official": "node scripts/test-official.ts"
   },
   "dependencies": {

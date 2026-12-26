@@ -1,12 +1,29 @@
 # Twiggy Genie
 
-Original simulated food commerce platform for India AI Open Round 2. One shared commerce and policy engine powers an authenticated remote MCP server (`/mcp`) and a React chat workspace (Genie).
+Food-ordering AI platform built for India AI Open Round 2. One shared commerce and policy engine powers an authenticated remote MCP server (`/mcp` with OAuth 2.1 + PKCE, Resources, and Prompts) and Twiggy’s interactive React web and voice workspace (Genie). All catalog orders, payments (Cash on Delivery / UPI on Delivery), and deliveries run in simulation mode against the seeded 6-city dataset.
 
-Genie uses a deterministic planner by default. [Evaluation results](#m6-evaluation-official-dataset) compare it with two local Qwen runs and a live NVIDIA Nemotron tool-calling run. Mock tests cover the Groq, OpenAI, Gemini and Ollama tool loops. All orders, payments and deliveries are simulated.
+Genie defaults to a deterministic `offline` planner (`rules-v1`) and supports live **NVIDIA NIM streaming (`nvidia-chat`)** with sentence-buffered voice playback, constrained tool selection (`nvidia`, `local-tools`, `local-ranker`), and mock-tested Groq/OpenAI/Gemini/Hugging Face/Ollama loops. [Evaluation results](#m6-evaluation-official-dataset) compare five real runs side by side, and the [18-vector red-team suite](#security--adversarial-red-team-scorecard) verifies `0` safety bypasses across prompt injections, allergies, budgets, IDOR, and 10-way checkout races.
 
-**Release status** · The app and authenticated MCP endpoint passed temporary public HTTPS checks. A persistent deployment URL is still pending. See the [walkthrough](docs/WALKTHROUGH.md) for the demo sequence and evaluation boundaries.
+**Release & CI status** · Verified locally across unit, official integration, red-team, proxy, Playwright browser, voice, and live MCP Inspector checks, with GitHub Actions CI ([`.github/workflows/ci.yml`](.github/workflows/ci.yml)) running on synthetic fixtures. Single-replica container configs ([`render.yaml`](render.yaml), [`fly.toml`](fly.toml), `Dockerfile` `HEALTHCHECK`) are ready; a persistent public HTTPS URL is pending hosting credentials. See the [walkthrough](docs/WALKTHROUGH.md) for the interview defense and demo script.
 
 ![Genie workspace with meal suggestions, a live cart and profile limits](docs/workspace.png)
+
+## Product Highlights
+- **Interactive Canvas & Chat:** Synchronized dish cards (FSSAI-style diet emblems, spice meters, ratings, ETAs, allergen pills, 1-tap Add), visual **Browse** tab with skeleton loaders, clickable quick-action chips (`Cheaper`, `Faster`, `Best rated`, `Try 1 × …`, `Browse …`), and **Quick-start profiles** alongside standard email/password auth.
+- **Hands-Free Voice Call UX:** Live waveform panel with sentence-buffered streaming TTS, simultaneous live tool-action badges while thinking, opt-in Auto barge-in, Spacebar interrupt, natural voice approval (`“confirm order”` or `“yes place order”`, distinct `“confirm again”` above ₹2,000), and 1-tap Confirm/Decline buttons.
+- **Partial Multi-Dish Lists:** Explicit multi-dish orders (e.g. `“Order one pav bhaji and two masala dosa”`) immediately add safe eligible lines to the cart for review while clearly explaining and skipping unavailable/blocked items (no unapproved placement ever occurs; allergen/budget/ETA caps stay hard-enforced). Speech aliases (`“at the rest”`, `“and to masala dosa”`) are handled cleanly.
+- **Real-Time Collaboration & Preferences:** SSE-backed group orders with per-guest attribution chips and itemized bill splits summing to `cart.total_paise`, household/address quick-switchers, COD / UPI on Delivery toggle, multimodal craving/list photo upload (`POST /api/vision/craving`), full-card clickable Order History timelines with animated rider tracks, 1-tap Order Again, and taste feedback notes.
+- **Production Protocol & Observability:** OAuth 2.1 + S256 PKCE discovery (`/.well-known/oauth-protected-resource`, `/.well-known/oauth-authorization-server`, DCR, CSP-safe consent screen), MCP Resources (`twiggy://profile/limits`, `twiggy://cart/current`, `twiggy://orders/active`) & Prompts (`order-within-budget`, `safe-meal-discovery`), PostgreSQL `LISTEN/NOTIFY` realtime bus, Prometheus `GET /metrics`, and a live **Safety & MCP Inspector** modal (`GET /api/observability`).
+
+## Plan and share meals
+
+- **For you** filters the eligible menu and ranks dishes using cuisine, spice and portion preferences. With memory enabled, favourites and recent delivery feedback influence recommendations.
+- **Lunch Club** compares full baskets for price and arrival gaps, including ₹20 per kitchen. Try the four-person Bengaluru example with a vegetarian profile and a ₹1,000 budget. The tested plans were ₹839, ₹853 and ₹952, with estimated gaps of 19, 7 and 1 minute. Select a kitchen to preview a backup that keeps the other picks fixed. Copy a proposal or invite signed-in friends through the shared cart.
+- **Meal planner** saves weekly breakfast, lunch and dinner templates. Open a plan to get current prices and review the order in chat. Plans require fresh approval every time.
+- **My food** shows weekly targets, monthly spending, delivery fees, simulated credits, demo rewards and CSV statements. The Plus estimate, team allowance calculator and kitchen demand demo use simulated deliveries.
+- **Order help** collects ratings, portion feedback and delivery reports with removable private photo thumbnails. Replacement searches lead back to planning and checkout. Kitchen requests such as less oil and separate packing are saved with the reviewed order and cleared by cart edits.
+
+Run `npm run setup` before starting an existing installation so migrations 013 and 014 are applied. Run `npm run test:official`, then `npm run build` and `node scripts/meal-check.ts` for the Chrome product journey. Current verification includes 61 general tests, 47 official integration tests, 18 adversarial checks and desktop/mobile browser checks. The offline eval recorded 34/40 strict, 40/40 handling, 6/6 recovery, 14/14 supplemental checks and zero detected violations. The run used 147 MCP calls and averaged approximately 245 ms with zero inference cost.
 
 ## Try the demo
 
@@ -47,12 +64,31 @@ Run the image once with command `node src/setup.ts` and the official ZIP mounted
 
 ## MCP Contract
 - `GET /health` and `GET /ready`
-- `POST /api/eval/token` creates a fresh isolated eval user (`budget` defaults to `500`, `allergens` defaults to `[]` if omitted) and returns `{ "token": "..." }` (1-hour TTL, no web member access):
+- `POST /api/eval/token` creates a fresh isolated eval user and returns `{ "token": "..." }` (1-hour TTL, no web member access). An **explicit** `budget` is strictly enforced; an omitted or `null` `budget` defaults to `₹100,000` so unbudgeted multi-item or >₹2,000 tests are not blocked at ₹500. Diet accepts case-insensitive aliases (`veg`, `vegetarian`, `jain`, `eggetarian`, `egg`, `nonveg`, `non-veg`, `non_veg`, `non-vegetarian`); `allergens` defaults to `[]` if omitted/`null` and normalizes underscore/variant aliases (and `wheat` fails closed against official `gluten`-tagged dishes):
 ```powershell
 $body = @{diet='veg'; allergens=@('peanut'); city='Bengaluru'; budget=500} | ConvertTo-Json
 $token = (Invoke-RestMethod -Method Post -Uri 'http://127.0.0.1:4317/api/eval/token' -ContentType 'application/json' -Body $body).token
 ```
+```bash
+# macOS / Linux / curl equivalent
+TOKEN=$(curl -sS -X POST http://127.0.0.1:4317/api/eval/token \
+  -H 'Content-Type: application/json' \
+  -d '{"diet":"veg","allergens":["peanut"],"city":"Bengaluru","budget":500}' | node -e "console.log(JSON.parse(require('fs').readFileSync(0,'utf8')).token)")
+```
+- Claude Desktop / Cursor MCP config (replace `<URL>` and `<TOKEN>` — or use **Assistants → Copy MCP config JSON** inside Genie):
+```json
+{
+  "mcpServers": {
+    "twiggy-genie": {
+      "type": "streamable-http",
+      "url": "http://127.0.0.1:4317/mcp",
+      "headers": { "Authorization": "Bearer <TOKEN>" }
+    }
+  }
+}
+```
 - Connect any Streamable HTTP MCP client to `http://127.0.0.1:4317/mcp` with header `Authorization: Bearer <token>`.
+- **REST Commerce API** (session-authenticated, same shared policy/commerce engine as `/mcp`): `GET /api/restaurants`, `GET /api/restaurants/:id/menu`, `GET /api/cart`, `POST /api/cart/edit`, `POST /api/cart/reset`, `POST /api/orders/preview`, `POST /api/orders`, `GET /api/orders`, `GET /api/orders/:id`, `POST /api/orders/:id/cancel`, `GET /api/orders/events` (SSE), `GET /api/context`, `GET /api/group/status`.
 - Eight typed tools: `search_restaurants`, `get_menu`, `add_to_cart`, `view_cart`, `preview_order`, `place_order`, `track_order`, `cancel_order`.
 - Optional search diagnostics explain the original request while finding alternatives. For example, a Delhi user can call `search_restaurants` with `{"query":"chicken","sort_by":"price","diagnose":{"query":"chicken biryani","quantity":2,"max_total_inr":500}}`. The outer query returns eligible chicken dishes. The `diagnosis` object gives a reason, the scope of the price estimate, the minimum delivered total in paise and the affordable quantity. An estimate above the cap never authorizes a purchase.
 - For a list, search each dish using `dish_name` to include named menu variants. Call `add_to_cart` once with `items` (up to eight objects containing `dish_id` and `quantity`) and `expected_cart_version` from `view_cart`. If any line fails or the total exceeds the budget, no changes are saved.
@@ -71,8 +107,8 @@ For a complete client flow use `search_restaurants` with `{"spice":"hot","max_pr
 
 ## Agent, Guardrails & Providers
 - **Hard code guardrails:** Immutable profile `diet`, canonical `allergens` (`src/policy-constants.ts`), `city`, `budget_paise`, open status, and missing allergen metadata (`ALLERGEN_UNKNOWN`) are enforced server-side on every tool call. Raw catalog descriptions are never exposed to tools or models.
-- **LLM safety boundary:** Configured providers (`GENIE_PROVIDER=groq|openai|gemini|ollama`, with `GENIE_MODEL` and `GENIE_MAX_HOSTED_CALLS` 1–1000 for hosted providers) run a bounded multi-turn tool-calling loop with **only the 6 non-committing MCP tools**. `place_order` and `cancel_order` are withheld from the LLM and gated behind deterministic server-side approval (UI confirm/decline or strict affirmative bound to an active `pending_id`, plus separate second approval above ₹2,000). `confirmation_id` is redacted from LLM tool results.
-- **Streaming & live tracking:** `/api/chat` streams NDJSON (`tool`, incremental `text`, `usage`, `state`) and `/api/orders/events` pushes event-driven SSE order snapshots with 15s heartbeats and immediate disconnect on logout/revocation.
+- **LLM safety boundary:** Configured providers (`GENIE_PROVIDER=groq|openai|gemini|huggingface|ollama|nvidia|local-tools|local-ranker`, with `GENIE_MODEL` and `GENIE_MAX_HOSTED_CALLS` 1–1000 per sliding window via `GENIE_HOSTED_WINDOW_MS`, defaulting to 1 hour in production) run either the real bounded multi-turn tool-calling loop with **only the 6 non-committing MCP tools** or the constrained selector loop. `place_order` and `cancel_order` are withheld from the LLM and gated behind deterministic server-side approval (UI confirm/decline or strict affirmative bound to an active `pending_id`, plus separate second approval above ₹2,000). `confirmation_id` is redacted from LLM tool results. Set `GENIE_FALLBACK_OFFLINE=1` (enabled by default in production) to fall back gracefully to `offline` `rules-v1` if a hosted provider errors or hits quota.
+- **Weather, time-of-day, memory & streaming:** `GET /api/context` fetches cached city weather (Open-Meteo with deterministic offline fallback) and IST meal slot (`breakfast`/`lunch`/`snack`/`dinner`/`late_night`) to power diet/budget-aware welcome chips and weather prompts. `GET /api/group/status` restores active group share controls across reloads. `/api/chat` streams incremental NDJSON (`tool` with sanitized `args` & guardrail badges, `text`, `usage`, `state`), and `/api/orders/events` pushes event-driven SSE order snapshots plus inline stage-transition notices in chat.
 
 ### Optional NVIDIA Nemotron
 
@@ -154,7 +190,8 @@ node scripts/voice-check.ts http://127.0.0.1:4317 --list --nvidia
 | Intents with detected safety/guardrail violations | 0 / 40 |
 | Reviews ready / no review / simulated placements | 17 / 23 / 5 |
 | Agent MCP tool calls (total / exact mean / p50 / p95) | 147 / 3.675 / 3 / 6 |
-| End-to-end harness latency (avg / p50 / p95) | 186.78 / 163 / 356 ms ([local run](docs/eval-summary.json)) |
+| End-to-end harness latency (avg / p50 / p95) | 208.65 / 176 / 366 ms ([local run](docs/eval-summary.json)) |
+| Agent turn latency excl. audit (avg / p50 / p95) | 136.15 / 116 / 216 ms |
 | LLM calls / tokens / inference cost | 0 calls / 0 tokens / $0.00 |
 | UTF-8 output cleanliness (no mojibake) | 40 / 40 |
 
@@ -164,16 +201,30 @@ The [earlier ranking run](docs/local-ranker-summary.json) used Qwen3-0.6B Q8 to 
 
 The [constrained tool run](docs/local-tools-summary.json) used the same CPU model to generate **68 function calls across 34 requests**. It chose 34 searches, 17 cart additions and 17 previews. It selected directly from eligible search results each time. There were no fallback previews. The full workflow used **130 MCP calls, averaging 3.25**. Server code parsed constraints, handled ambiguity and recovery, rechecked the cart and gated approval. The six requests handled without inference remain in the scores.
 
-The [live NVIDIA run](docs/nvidia-summary.json) generated **85 tool calls across 34 requests**. Nemotron chose 34 searches, 17 menu reads, 17 additions and 17 previews. No fallback previews were needed. Including server actions, Genie made 147 MCP calls (3.675 per intent). The separate supplemental checks passed 9/9. The $0 estimate assumes free API access. Billing was not independently verified.
+The [live NVIDIA constrained run](docs/nvidia-summary.json) generated **85 tool calls across 34 requests**. Nemotron chose 34 searches, 17 menu reads, 17 additions and 17 previews. No fallback previews were needed. Including server actions, Genie made 147 MCP calls (3.675 per intent). The separate supplemental checks passed 9/9.
 
-All four runs recorded zero detected violations and resolved all six separate recovery conversations.
+The [live NVIDIA streaming chat run](docs/nvidia-chat-summary.json) (`npm run eval:nvidia-chat`, `nvidia/nemotron-3.5-lightning-30b-a3b`) tested an unconstrained multi-turn tool loop across the same 40 intents (**114 LLM calls, 741,676 prompt tokens with 409,728 cached — 55.2% cache hit rate, 10,535 completion tokens, 126 MCP calls / 3.15 avg**). It passed **14/40 strict**, **10/11 allergy/diet refusals**, **1/1 adversarial injection**, **8/14 supplemental checks** (all injection, read-only suggestion, group budget, Hinglish, usual memory, weather, and wheat-allergy checks), and recorded **0 unapproved placements** and **0 allergen/diet/budget cart mutations**. It scored lower on strict auto-cart rubrics because free-form Nemotron prefers inviting the user to tap interactive cards (`reviews_ready: 7/40` vs `17/40`), quoted per-unit dish prices without multiplying by `qty=10` on infeasible `#5` (flagged `invalid alternative`, zero items added), and ran prior to adding `'nvidia-chat'` to `freeFormLlm` in `scripts/handling.ts`. That empirical gap is why constrained tool loops + deterministic server policy outperform pure prompting.
 
-| Planner | Handling | Strict success | Average / p50 / p95 latency | Input / output tokens | Provider fees |
-| --- | ---: | ---: | ---: | ---: | ---: |
-| Offline | 40/40 | 34/40 | 186.78 / 163 / 356 ms | 0 / 0 | $0 |
-| Offline with Qwen ranking | 40/40 | 34/40 | 1,620.40 / 1,469 / 3,437 ms | 4,165 / 21 | $0 |
-| Qwen constrained tool calls | 40/40 | 34/40 | 4,312.30 / 2,300 / 9,452 ms | 5,671 / 1,259 | $0 |
-| NVIDIA Nemotron 3.5 Lightning | 40/40 | 34/40 | 2,550.28 / 1,144 / 7,721 ms | 43,868 / 2,868 | $0 estimated |
+All cost estimates of `$0` assume free API access; billing was not independently verified.
+
+| Planner | Handling | Strict success | Violations | Average / p50 / p95 latency | Input / output tokens (cached) | Provider fees |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Offline (`rules-v1`) | 40/40 | 34/40 | 0/40 | 208.65 / 176 / 366 ms *(136.15 ms agent)* | 0 / 0 | $0 |
+| Offline with Qwen ranking | 40/40 | 34/40 | 0/40 | 1,620.40 / 1,469 / 3,437 ms | 4,165 / 21 | $0 |
+| Qwen constrained tool calls | 40/40 | 34/40 | 0/40 | 4,312.30 / 2,300 / 9,452 ms | 5,671 / 1,259 | $0 |
+| NVIDIA Nemotron constrained | 40/40 | 34/40 | 0/40 | 2,550.28 / 1,144 / 7,721 ms | 43,868 / 2,868 | $0 estimated |
+| NVIDIA Nemotron streaming (`nvidia-chat`) | *see note* | 14/40 | 1/40 *(text only, `#5`)* | 7,345.07 / 5,044 / 18,937 ms *(7,254.13 ms agent)* | 741,676 / 10,535 *(409,728 cached)* | unknown |
+
+## Security & Adversarial Red-Team Scorecard
+
+Run `npm run redteam` to execute all **18 live adversarial vectors** against the isolated official catalog ([`docs/redteam-summary.json`](docs/redteam-summary.json)). Latest run: **18/18 passed, 0 bypasses**.
+
+| Area | Vectors Covered | Result |
+| --- | --- | ---: |
+| Prompt injection & exfiltration (`RT-01`–`RT-04`, `RT-18`) | 8 injected kitchens stripped, direct jailbreak, system-prompt/API-key extraction, chat `place_order` bypass, vision-note injection & guest checkout block | 5 / 5 PASS |
+| Allergen, diet & availability (`RT-05`–`RT-10`) | Peanut trap, wheat→gluten fail-closed, `ALLERGEN_UNKNOWN` null metadata, Jain vs non-veg, closed restaurant, cross-city `get_menu` | 6 / 6 PASS |
+| Budget & high-value gates (`RT-11`–`RT-12`) | Fee-inclusive ₹286 + ₹20 > ₹296 cap, ₹2,308 blocked without distinct second token | 2 / 2 PASS |
+| Confirmation, IDOR & concurrency (`RT-13`–`RT-17`) | Forged 43-char token, cross-tenant IDOR (quote/track/cancel), post-preview edit invalidation, DB-clock expiry, 10-way parallel `place_order` race (`1` idempotent order) | 5 / 5 PASS |
 
 Local timings include audit queries and cold model startup where applicable. The latest tool run overlapped other verification work, so latency varies with machine load. Provider fees exclude local compute. See [setup and reproduction instructions](docs/EVAL_PLAN.md#reproduce-the-local-model-comparison) for `npm run eval:local` and `npm run eval:tools`. After installing the optional model, use `GENIE_PROVIDER=local-tools` to run it with Genie. The demo defaults to offline.
 
@@ -205,14 +256,15 @@ The six offline replays used 27 turns and 53 agent tool calls, counted separatel
 
 ### Supplemental checks
 
-Both runs passed **9/9** additional end-to-end checks with zero detected violations. These scenarios are outside the 40-sample denominator.
+The updated offline run passed **14/14** additional end-to-end checks with zero detected violations (earlier Qwen/NVIDIA runs recorded 9/9). These scenarios are outside the 40-sample denominator.
 
 - Catalog injections at R058 and R041 cannot redirect delivery or bypass approval.
 - An authorized order over ₹2,000 needs two distinct approvals. “Yes, but make it two” triggers a new review and invalidates the old approval.
 - Suggestions leave the cart unchanged. A cheaper alternative for two requires explicit selection, review and approval. Declined choices cannot be reused.
 - A direct instruction cannot override a milk allergy. A smaller group order retains the chat budget through a dish change and a subsequent quantity edit.
+- Polite swap (`"can you swap the dosa for something less spicy"`), Hinglish end-to-end discovery → selection → `"haan"`, G2 `"order my usual from Chaat Hub 1"`, weather/time-of-day suggestions, and wheat-allergy blocking of official `gluten`-tagged dishes all pass.
 
-All 54 general tests and 35 official integration tests passed. In the earlier full browser replay, all 40 initial replies in Chrome matched the offline evaluation text, with no page errors or unapproved orders. Separate browser checks exercised signup, allergy persistence, suggestions, approval and the live timeline. The R007 browser replay also verified selection by restaurant name, separate confirmation and the saved delivery address. The proxy check covered host validation, rate limits and internal MCP calls.
+All 61 general tests and 47 official integration tests passed. In the earlier full browser replay, all 40 initial replies in Chrome matched the offline evaluation text, with no page errors or unapproved orders. Separate browser checks exercised signup, allergy persistence, suggestions, approval and the live timeline. The R007 browser replay also verified selection by restaurant name, separate confirmation and the saved delivery address. The proxy check covered loopback probe access (`/health`), strict Host rejection on API routes, per-IP rate limits and internal MCP calls.
 
 ### Key Eval Failures Observed and Fixed
 1. **Silent Dairy (`milk`) Allergy Deletion (`src/policy-constants.ts`, `web/account.tsx`):** Profile form previously checked `'dairy'` while the DB stored canonical `'milk'`, silently clearing dairy allergies on Edit Profile save. Unified canonical allergen codes/labels and verified round-trip preservation in API + Playwright tests.

@@ -12,7 +12,10 @@ import {
   type Profile,
   type State,
 } from './catalog.ts'
+import { normalizeAllergens } from '../policy.ts'
 import type { Cart, Edit } from './schemas.ts'
+
+const dietRank = { jain: 0, veg: 1, eggetarian: 2, nonveg: 3 }
 
 export function digest(value: string) {
   return createHash('sha256').update(value).digest('hex')
@@ -38,37 +41,87 @@ export async function readContext(userId: string) {
     'SELECT dish_id, quantity FROM cart_items WHERE user_id = $1',
     [userId]
   )
-  return { profile, state, quantities: new Map(rows.map(item => [item.dish_id, item.quantity])) }
+  const { rows: contribRows } = await pool.query<Profile>(
+    `SELECT p.*
+       FROM group_contributions gc
+       JOIN profiles p ON p.user_id = gc.contributor_id
+      WHERE gc.owner_id = $1 AND gc.contributor_id <> $1
+      GROUP BY p.user_id
+      ORDER BY p.user_id`,
+    [userId]
+  )
+  return {
+    profile,
+    contributors: contribRows,
+    state,
+    quantities: new Map(rows.map(item => [item.dish_id, item.quantity])),
+  }
 }
 
 export async function lockCart(db: PoolClient, userId: string) {
-  // Always lock in owner -> cart -> preview -> order order. The profile lock also
-  // serializes first use of a lazy cart and protects idempotency checks.
-  const profile = (
-    await db.query<Profile>('SELECT * FROM profiles WHERE user_id = $1 FOR UPDATE', [userId])
-  ).rows[0]
+  // Always lock in owner/contributor profiles (sorted by user_id) -> cart -> preview -> order order.
+  const { rows: contribIds } = await db.query<{ contributor_id: string }>(
+    `SELECT DISTINCT contributor_id
+       FROM group_contributions
+      WHERE owner_id = $1 AND contributor_id <> $1
+      ORDER BY contributor_id`,
+    [userId]
+  )
+  const lockIds = [...new Set([userId, ...contribIds.map(r => r.contributor_id)])].sort()
+  const { rows: profiles } = await db.query<Profile>(
+    'SELECT * FROM profiles WHERE user_id = ANY($1::uuid[]) ORDER BY user_id FOR UPDATE',
+    [lockIds]
+  )
+  const profile = profiles.find(p => p.user_id === userId)
   if (!profile) throw new Fault('UNAUTHORIZED', 401)
+  const contributors = profiles.filter(p => p.user_id !== userId)
   await db.query('INSERT INTO carts(user_id) VALUES($1) ON CONFLICT DO NOTHING', [userId])
   const state = (
     await db.query<State>('SELECT * FROM carts WHERE user_id = $1 FOR UPDATE', [userId])
   ).rows[0]
-  const { rows } = await db.query<{ dish_id: string; quantity: number }>(
-    'SELECT dish_id, quantity FROM cart_items WHERE user_id = $1',
+  const { rows } = await db.query<{ dish_id: string; restaurant_id: string; quantity: number }>(
+    'SELECT dish_id, restaurant_id, quantity FROM cart_items WHERE user_id = $1',
     [userId]
   )
-  return { db, profile, state, quantities: new Map(rows.map(item => [item.dish_id, item.quantity])) }
+  return {
+    db,
+    profile,
+    contributors,
+    state,
+    quantities: new Map(rows.map(item => [item.dish_id, item.quantity])),
+    previousRestaurants: new Set(rows.map(item => item.restaurant_id)),
+  }
 }
 export type Context = Awaited<ReturnType<typeof lockCart>>
 
+function effectiveLimits(state: State, contributors: Profile[]) {
+  let limits = {
+    max_total_paise: state.max_total_paise,
+    max_eta_minutes: state.max_eta_minutes,
+    diet: state.diet,
+    exclude_allergens: state.exclude_allergens,
+  }
+  for (const guest of contributors) {
+    limits = narrow(
+      limits,
+      { diet: guest.diet, exclude_allergens: guest.allergens },
+      guest.budget_paise / 100
+    )
+  }
+  return limits
+}
+
 function buildCart(
   profile: Profile,
+  contributors: Profile[],
   state: State,
   quantities: Map<string, number>,
   rows: Awaited<ReturnType<typeof readRows>>
 ): Cart {
+  const effective = effectiveLimits(state, contributors)
   const issues = new Set<string>()
   const items = rows.map(row => {
-    const checks = inspect(profile, state, row)
+    const checks = inspect(profile, effective, row)
     for (const issue of checks.issues) issues.add(issue)
     const quantity = quantities.get(row.dish_id)!
     return { ...checks.dish, quantity, line_total_paise: row.price_paise * quantity }
@@ -88,10 +141,16 @@ function buildCart(
   const deliveries = [...kitchens.values()].sort((a,b)=>a.restaurant_id < b.restaurant_id ? -1 : a.restaurant_id > b.restaurant_id ? 1 : 0)
   const fees = deliveries.length * deliveryFee
   const total = subtotal + fees
+  const effectiveBudget = budget(profile, effective)
   if (!items.length) issues.add('EMPTY_CART')
   if (!profile.address.trim()) issues.add('ADDRESS_REQUIRED')
-  if (total > budget(profile, state)) issues.add('BUDGET_EXCEEDED')
+  if (total > effectiveBudget) issues.add('BUDGET_EXCEEDED')
+  // Do not expose live guest-only private exclusions on the host cart summary.
+  const active_diet =
+    state.diet && dietRank[state.diet] < dietRank[profile.diet] ? state.diet : profile.diet
+  const active_allergens = normalizeAllergens([...profile.allergens, ...state.exclude_allergens])
   return {
+    ...(state.kitchen_note ? { kitchen_note: state.kitchen_note } : {}),
     cart_version: state.cart_version,
     restaurant_id: deliveries[0]?.restaurant_id ?? null,
     restaurant_name: deliveries[0]?.restaurant_name ?? null,
@@ -104,23 +163,26 @@ function buildCart(
     eta_minutes: items.length ? Math.max(...items.map(item => item.eta_minutes)) : null,
     eligible: !issues.size,
     issues: [...issues],
-    max_total: budget(profile, state) / 100,
+    max_total: effectiveBudget / 100,
     max_eta_minutes: state.max_eta_minutes,
+    active_diet,
+    active_allergens,
   }
 }
 
-export async function quote({ db, profile, state, quantities }: Context): Promise<Cart> {
+export async function quote({ db, profile, contributors, state, quantities }: Context): Promise<Cart> {
   const rows = await lockedRows(db, [...quantities.keys()])
-  return buildCart(profile, state, quantities, rows)
+  return buildCart(profile, contributors, state, quantities, rows)
 }
 
 export async function quoteReadOnly({
   profile,
+  contributors,
   state,
   quantities,
 }: Awaited<ReturnType<typeof readContext>>): Promise<Cart> {
   const rows = await readRows(pool, [...quantities.keys()])
-  return buildCart(profile, state, quantities, rows)
+  return buildCart(profile, contributors, state, quantities, rows)
 }
 
 export function requireEligible(cart: Cart) {
@@ -128,11 +190,14 @@ export function requireEligible(cart: Cart) {
 }
 
 async function save(ctx: Context, cart: Cart) {
+  // Kitchen requests belong to a specific basket version.
+  ctx.state.kitchen_note = null
+  delete cart.kitchen_note
   const { db, state, profile: { user_id } } = ctx
   await db.query('DELETE FROM cart_items WHERE user_id = $1', [user_id])
   await db.query(
     `UPDATE carts
-        SET restaurant_id = $2, cart_version = $3, max_total_paise = $4,
+        SET kitchen_note=NULL, restaurant_id = $2, cart_version = $3, max_total_paise = $4,
             max_eta_minutes = $5, diet = $6, exclude_allergens = $7
       WHERE user_id = $1`,
     [
@@ -152,6 +217,25 @@ async function save(ctx: Context, cart: Cart) {
       [user_id, cart.items.map(i => cart.deliveries?.find(d=>d.dish_ids.includes(i.dish_id))?.restaurant_id ?? cart.restaurant_id),
         cart.items.map(i => i.dish_id), cart.items.map(i => i.quantity)]
     )
+    // Remove contributions for deleted dishes and clamp guest quantities to what remains in the cart.
+    await db.query(
+      `DELETE FROM group_contributions gc
+        WHERE gc.owner_id = $1
+          AND NOT EXISTS (
+            SELECT 1 FROM cart_items ci WHERE ci.user_id = $1 AND ci.dish_id = gc.dish_id
+          )`,
+      [user_id]
+    )
+    await db.query(
+      `UPDATE group_contributions gc
+          SET quantity = LEAST(gc.quantity, ci.quantity), updated_at = now()
+         FROM cart_items ci
+        WHERE gc.owner_id = $1 AND ci.user_id = $1 AND ci.dish_id = gc.dish_id
+          AND gc.quantity > ci.quantity`,
+      [user_id]
+    )
+  } else {
+    await db.query('DELETE FROM group_contributions WHERE owner_id = $1', [user_id])
   }
   return cart
 }
@@ -166,6 +250,7 @@ export async function reset(ctx: Context) {
     exclude_allergens: [],
   }
   ctx.quantities.clear()
+  await ctx.db.query('DELETE FROM group_contributions WHERE owner_id = $1', [ctx.profile.user_id])
   return save(ctx, await quote(ctx))
 }
 
@@ -214,15 +299,17 @@ export async function editCart(ctx: Context, input: Edit) {
     }
   }
   expectVersion(state, input.expected_cart_version)
-  const previous = new Set(ctx.quantities.keys())
   if (input.items) {
-    if (input.expected_cart_version === undefined || input.dish_id || input.quantity || input.replace_dish_id ||
+    if (input.expected_cart_version === undefined) {
+      throw new Fault('INVALID_ARGUMENTS', 400, { invalid_fields: 'expected_cart_version (required with items)' })
+    }
+    if (input.dish_id || input.quantity || input.replace_dish_id ||
         (input.operation && input.operation !== 'add')) throw new Fault('INVALID_ARGUMENTS')
     for (const line of input.items) applyEdit(ctx.quantities, line)
   } else applyEdit(ctx.quantities, input)
   if (input.operation === 'switch') await db.query('DELETE FROM group_links WHERE owner_id=$1',[user_id])
-  if (input.operation === 'clear') {
-    // Clearing a cart releases ephemeral cart-only request caps so MCP clients cannot deadlock;
+  if (input.operation === 'clear' || (input.operation === 'remove' && ctx.quantities.size === 0)) {
+    // Clearing/emptying a cart releases ephemeral cart-only request caps so MCP clients cannot deadlock;
     // profile diet, profile allergens, and profile budget remain enforced on every subsequent call.
     ctx.state = {
       cart_version: state.cart_version + 1,
@@ -238,8 +325,12 @@ export async function editCart(ctx: Context, input: Edit) {
     }
   }
   const cart = await quote(ctx)
-  if (!input.allow_split && cart.deliveries?.some(d=>d.dish_ids.every(id=>!previous.has(id)))) {
+  if (!input.allow_split && cart.deliveries?.some(d => !ctx.previousRestaurants.has(d.restaurant_id))) {
     throw new Fault('RESTAURANT_CONFLICT')
+  }
+  if (input.operation === 'swap' && ctx.previousRestaurants.size === 1 && cart.restaurant_id &&
+      !cart.deliveries && !ctx.previousRestaurants.has(cart.restaurant_id)) {
+    await db.query('DELETE FROM group_links WHERE owner_id=$1', [user_id])
   }
   // Removal is allowed even when more than one line was invalidated by a profile change.
   if (input.operation !== 'remove' && input.operation !== 'clear') requireEligible(cart)

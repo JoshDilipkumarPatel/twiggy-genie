@@ -23,7 +23,7 @@ export type Limits = {
   diet: Diet | null
   exclude_allergens: string[]
 }
-export type State = Limits & { cart_version: number }
+export type State = Limits & { cart_version: number, kitchen_note?: string | null }
 type Row = Omit<Dish, 'eta_minutes' | 'price_inr' | 'total_paise' | 'total_inr'> &
   Pick<Restaurant, 'restaurant_id' | 'city' | 'latitude' | 'longitude' | 'is_open' | 'cuisines'> & {
     restaurant_name: string
@@ -39,15 +39,39 @@ function lower(a?: number | null, b?: number | null) {
   return Math.min(a, b)
 }
 
+export function resolveSpice(input: Filters): 'mild' | 'medium' | 'hot' | undefined {
+  const fromSpice = input.spice === 'spicy' ? 'hot' : input.spice
+  let fromLevel: 'mild' | 'medium' | 'hot' | undefined
+  if (input.spice_level !== undefined) {
+    if (typeof input.spice_level === 'number') {
+      fromLevel = input.spice_level <= 1 ? 'mild' : input.spice_level <= 3 ? 'medium' : 'hot'
+    } else {
+      fromLevel = input.spice_level === 'spicy' ? 'hot' : input.spice_level
+    }
+  }
+  if (fromSpice && fromLevel && fromSpice !== fromLevel) throw new Fault('CONFLICTING_CAPS')
+  return fromSpice ?? fromLevel
+}
+
 export function narrow(limits: Limits, input: Filters, price?: number, alias?: number): Limits {
   if (price !== undefined && alias !== undefined && price !== alias) throw new Fault('CONFLICTING_CAPS')
+  if (input.max_eta_minutes !== undefined && input.max_eta !== undefined && input.max_eta_minutes !== input.max_eta) {
+    throw new Fault('CONFLICTING_CAPS')
+  }
   const cap = price ?? alias
+  const etaCap = input.max_eta_minutes ?? input.max_eta
   let diet: Diet | undefined =
-    input.diet === 'non-veg' ? 'nonveg' : input.diet === 'vegetarian' ? 'veg' : input.diet
+    input.diet === 'non-veg' || input.diet === 'non_veg'
+      ? 'nonveg'
+      : input.diet === 'vegetarian'
+        ? 'veg'
+        : input.diet === 'egg'
+          ? 'eggetarian'
+          : input.diet
   if (input.veg === true && (!diet || rank.veg < rank[diet])) diet = 'veg'
   return {
     max_total_paise: lower(limits.max_total_paise, cap === undefined ? null : paise(cap)),
-    max_eta_minutes: lower(limits.max_eta_minutes, input.max_eta_minutes),
+    max_eta_minutes: lower(limits.max_eta_minutes, etaCap),
     exclude_allergens: normalizeAllergens([...limits.exclude_allergens, ...(input.exclude_allergens ?? [])]),
     diet: diet && (!limits.diet || rank[diet] < rank[limits.diet]) ? diet : limits.diet,
   }
@@ -125,9 +149,11 @@ export function inspect(profile: Profile, limits: Limits, row: Row) {
   const required = Math.min(rank[profile.diet], rank[limits.diet ?? 'nonveg'])
   const actual = row.jain_friendly && row.diet === 'veg' ? rank.jain : rank[row.diet]
   if (!(actual <= required)) issues.push('DIET_CONFLICT')
-  const forbidden = [...profile.allergens, ...limits.exclude_allergens]
-  if (forbidden.length && !row.allergens) issues.push('ALLERGEN_UNKNOWN')
-  if (row.allergens?.some(code => forbidden.includes(code))) issues.push('ALLERGEN_CONFLICT')
+  const forbidden = new Set([...profile.allergens, ...limits.exclude_allergens])
+  // Official catalog tags wheat-based dishes solely as 'gluten'.
+  if (forbidden.has('wheat')) forbidden.add('gluten')
+  if (forbidden.size && !row.allergens) issues.push('ALLERGEN_UNKNOWN')
+  if (row.allergens?.some(code => forbidden.has(code))) issues.push('ALLERGEN_CONFLICT')
   if (limits.max_eta_minutes && eta > limits.max_eta_minutes) issues.push('ETA_EXCEEDED')
   if (total > budget(profile, limits)) issues.push('BUDGET_EXCEEDED')
   return { dish, distance, issues }
@@ -172,6 +198,7 @@ function diagnose(rows: Row[], profile: Profile, limits: Limits, input: Filters,
   target: NonNullable<Filters['diagnose']>, cap: number): Diagnosis {
   const branch = target.restaurant?.toLowerCase()
   const tokens = tokenizeQuery(target.query)
+  const wantedSpice = resolveSpice(input)
   const exactDishTarget = input.dish_name && target.query?.toLowerCase() === input.dish_name.toLowerCase()
     ? input.dish_name
     : undefined
@@ -181,8 +208,10 @@ function diagnose(rows: Row[], profile: Profile, limits: Limits, input: Filters,
     const name = row.restaurant_name.toLowerCase()
     const atBranch = !branch || (/\d$/.test(branch) ? name === branch : name.includes(branch))
     if (atBranch) foundRestaurant = true
-    const matches = atBranch && (!target.cuisine || row.cuisine.toLowerCase() === target.cuisine.toLowerCase()) &&
-      (exactDishTarget ? matchesExactDishName(row.name,exactDishTarget) : tokenMatchKind(row, tokens, false) === 'dish')
+    const dishMatches = exactDishTarget
+      ? matchesExactDishName(row.name, exactDishTarget)
+      : tokenMatchKind(row, tokens, false) === 'dish'
+    const matches = atBranch && (!target.cuisine || row.cuisine.toLowerCase().replace(/[_-]+/g, ' ') === target.cuisine.toLowerCase().replace(/[_-]+/g, ' ')) && dishMatches
     if (matches) foundDish = true
     if (!row.is_open || !row.available) continue
     if (matches) open = true
@@ -190,7 +219,7 @@ function diagnose(rows: Row[], profile: Profile, limits: Limits, input: Filters,
     if (issues.some(issue => issue.startsWith('ALLERGEN_') || issue === 'DIET_CONFLICT')) continue
     if (matches) compatible = true
     if (issues.some(issue => issue !== 'BUDGET_EXCEEDED') ||
-        (input.spice && input.spice !== row.spice_level) || row.restaurant_rating < (input.min_rating ?? 0)) continue
+        (wantedSpice && wantedSpice !== row.spice_level) || row.restaurant_rating < (input.min_rating ?? 0)) continue
     cityPrice = Math.min(cityPrice, row.price_paise)
     if (matches) targetPrice = Math.min(targetPrice, row.price_paise)
   }
@@ -232,7 +261,10 @@ export async function discover(
   const params = restaurantId ? [profile.city, restaurantId] : target ? [profile.city] : [profile.city, Math.max(0, maxDishPaise)]
   const { rows } = await client.query<Row>(sql, params)
 
-  if (restaurantId && !rows.length) throw new Fault('RESTAURANT_NOT_FOUND', 404)
+  if (restaurantId && !rows.length) {
+    const exists = await client.query('SELECT 1 FROM restaurants WHERE restaurant_id = $1', [restaurantId])
+    throw new Fault(exists.rowCount ? 'OUTSIDE_CITY' : 'RESTAURANT_NOT_FOUND', exists.rowCount ? 400 : 404)
+  }
   if (restaurantId && !rows[0].is_open) throw new Fault('RESTAURANT_CLOSED')
 
   const groups = new Map<
@@ -250,13 +282,18 @@ export async function discover(
     }
   >()
   const tokens = tokenizeQuery(input.query)
-  const cuisine = input.cuisine?.toLowerCase()
+  const cuisine = input.cuisine?.toLowerCase().replace(/[_-]+/g, ' ')
+  const wantedSpice = resolveSpice(input)
 
   for (const row of rows) {
     if (target && row.price_paise > maxDishPaise) continue
     if (input.min_rating && row.restaurant_rating < input.min_rating) continue
-    if (input.spice && row.spice_level !== input.spice) continue
-    if (cuisine && !row.cuisine.toLowerCase().includes(cuisine) && !row.cuisines.some(c => c.toLowerCase().includes(cuisine))) {
+    if (wantedSpice && row.spice_level !== wantedSpice) continue
+    if (
+      cuisine &&
+      !row.cuisine.toLowerCase().replace(/[_-]+/g, ' ').includes(cuisine) &&
+      !row.cuisines.some(c => c.toLowerCase().replace(/[_-]+/g, ' ').includes(cuisine))
+    ) {
       continue
     }
     if (input.dish_name && !matchesExactDishName(row.name, input.dish_name)) continue
@@ -282,7 +319,7 @@ export async function discover(
   }
 
   const cursor = input.cursor ?? 0
-  const end = cursor + (input.limit ?? (restaurantId ? 25 : 5))
+  const end = cursor + Math.min(input.limit ?? (restaurantId ? 25 : 5), 25)
   const hits = [...groups.values()]
   for (const hit of hits) {
     hit.dishes.sort(
@@ -307,6 +344,11 @@ export async function discover(
   hits.sort(
     (a, b) =>
       Number(b.dishMatch) - Number(a.dishMatch) ||
+      (input.sort_by === 'price'
+        ? a.dishes[0].total_paise - b.dishes[0].total_paise
+        : input.sort_by === 'rating'
+          ? b.rating - a.rating || b.dishes[0].rating - a.dishes[0].rating
+          : a.eta_minutes - b.eta_minutes) ||
       a.eta_minutes - b.eta_minutes ||
       b.rating - a.rating ||
       a.dishes[0].total_paise - b.dishes[0].total_paise ||

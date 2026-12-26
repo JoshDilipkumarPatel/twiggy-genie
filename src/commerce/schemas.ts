@@ -11,20 +11,23 @@ const version = z.int().min(0).max(2147483647)
 const key = z.string().regex(/^[A-Za-z0-9_:.~-]{1,100}$/).optional()
 const confirmation = z.string().regex(/^[A-Za-z0-9_-]{43}$/)
 const constraints = {
-  diet: z.enum([...diet.options, 'non-veg', 'vegetarian']).optional(),
+  diet: z.enum([...diet.options, 'non-veg', 'non_veg', 'vegetarian', 'egg']).optional(),
   veg: z.boolean().optional().describe('When true, narrows results to vegetarian or stricter; false never loosens profile diet'),
   exclude_allergens: z.array(text).max(32).optional(),
   max_eta_minutes: minutes.optional(),
+  max_eta: minutes.optional().describe('Alias for max_eta_minutes'),
 }
+const spiceInput = z.enum(['mild', 'medium', 'hot', 'spicy'])
 const filters = {
   ...constraints,
   query: text.optional(),
   cuisine: text.optional(),
-  spice: spice.optional(),
+  spice: spiceInput.optional(),
+  spice_level: z.union([spiceInput, z.int().min(0).max(5)]).optional().describe('Alias for spice (mild/medium/hot or 0-5)'),
   max_price: money.optional().describe('All-in INR for one dish including the delivery fee'),
   max_price_inr: money.optional(),
   min_rating: rating.optional().describe('Minimum restaurant rating'),
-  limit: z.int().min(1).max(25).optional(),
+  limit: z.int().min(1).max(100).optional(),
   cursor: z.int().min(0).max(100_000).optional(),
 }
 
@@ -57,7 +60,7 @@ export const inputs = {
   preview_order: z.strictObject({
     expected_cart_version: version.optional(),
     acknowledge_confirmation_id: confirmation.optional(),
-    acknowledge_high_value: z.literal(true).optional(),
+    acknowledge_high_value: z.boolean().optional(),
   }),
   place_order: z.strictObject({ confirmation_id: confirmation, high_value_confirmation_id: confirmation.optional() }),
   track_order: z.strictObject({ order_id: z.uuid() }),
@@ -84,6 +87,7 @@ const delivery = z.strictObject({
   fees_paise:z.int().nonnegative(), total_paise:z.int().positive(),
 })
 const cart = z.strictObject({
+  kitchen_note: text.optional(),
   deliveries: z.array(delivery).optional(),
   cart_version: version, restaurant_id: text.nullable(), restaurant_name: text.nullable(),
   items: z.array(dish.extend({ quantity: z.int().positive(), line_total_paise: z.int().positive() })),
@@ -91,12 +95,17 @@ const cart = z.strictObject({
   total_paise: z.int().nonnegative(), total_inr: z.number().nonnegative(),
   eta_minutes: z.int().positive().nullable(), eligible: z.boolean(), issues: z.array(text),
   max_total: z.number().positive(), max_eta_minutes: minutes.nullable(),
+  active_diet: diet.optional(), active_allergens: z.array(text).optional(),
 })
 const status = z.enum(['PLACED', 'ACCEPTED', 'PREPARING', 'OUT_FOR_DELIVERY', 'DELIVERED', 'CANCELLED'])
 const order = z.strictObject({
-  order_id: z.uuid(), status, total_paise: z.int().positive(), total_inr: z.number().positive(),
+  order_id: z.uuid(), kitchen_note: text.optional(), status, total_paise: z.int().positive(), total_inr: z.number().positive(),
   eta_minutes: z.int().positive(), restaurant_id: text, restaurant_name: text,
   placed_at: z.iso.datetime(),
+  fees_paise: z.int().nonnegative().optional(),
+  items: z.array(z.strictObject({
+    name:text,quantity:z.int().positive(),price_paise:z.int().positive()
+  })).optional(),
   history: z.array(z.strictObject({ status, occurred_at: z.iso.datetime() })),
 })
 const next_cursor = z.int().nonnegative().nullable()

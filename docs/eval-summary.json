@@ -144,17 +144,20 @@
   "prompt_tokens": 0,
   "completion_tokens": 0,
   "cached_tokens": 0,
-  "avg_latency_ms": 186.78,
-  "p50_latency_ms": 163,
-  "p95_latency_ms": 356,
+  "avg_latency_ms": 209.85,
+  "p50_latency_ms": 186,
+  "p95_latency_ms": 336,
+  "avg_agent_latency_ms": 135.88,
+  "p50_agent_latency_ms": 124,
+  "p95_agent_latency_ms": 240,
   "cost_usd": 0,
   "utf8_clean": true,
   "default_budget_inr": 500,
   "supplemental_summary": {
-    "count": 9,
-    "passed": 9,
+    "count": 14,
+    "passed": 14,
     "violating": 0,
     "cost_usd": 0
   },
-  "method": "Each intent runs as a fresh member on test PostgreSQL through Genie and Streamable HTTP /mcp. Only confirmation scenarios simulate approval. Strict success retains unavailable requests as failures. The separate automated handling audit scans the catalog without the planner and checks replies, cart, choices and orders. Latency includes auditing, but agent tool counts exclude audit calls. Six scripted recovery replays and nine supplemental checks use fresh accounts outside the 40-intent scores, latency and tool counts."
+  "method": "Each intent runs as a fresh member on test PostgreSQL through Genie and Streamable HTTP /mcp. Only confirmation scenarios simulate approval. Strict success retains unavailable requests as failures. The separate automated handling audit scans the catalog without the planner and checks replies, cart, choices and orders. Total latency includes auditing; agent_latency_ms excludes audit calls, and agent tool counts exclude audit calls. Six scripted recovery replays and fourteen supplemental checks use fresh accounts outside the 40-intent scores, latency and tool counts."
 }

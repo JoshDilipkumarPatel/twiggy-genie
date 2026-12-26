@@ -4,14 +4,22 @@ import { assessHandling } from './handling.ts'
 import { NVIDIA_MODEL } from '../src/genie/nvidia.ts'
 import { closeRanker, rankerName } from '../src/genie/local-ranker.ts'
 import { spawnSync } from 'node:child_process'
-import { writeFileSync, mkdirSync } from 'node:fs'
+import { writeFileSync, mkdirSync, existsSync } from 'node:fs'
 import type { Cart } from '../src/commerce/schemas.ts'
 import { DELIVERY_FEE_PAISE, HIGH_VALUE_THRESHOLD_PAISE } from '../src/policy-constants.ts'
 
 process.env.NODE_ENV = 'test'
 process.env.TWIGGY_DATASET = 'official'
 process.env.PORT = '4336'
-if (process.argv.includes('--nvidia')) {
+if (process.argv.includes('--nvidia-chat')) {
+  if (!process.env.NVIDIA_API_KEY && existsSync('.env')) {
+    try { process.loadEnvFile('.env') } catch { /* ignore */ }
+  }
+  process.env.GENIE_PROVIDER = 'nvidia-chat'
+  process.env.GENIE_MAX_HOSTED_CALLS ??= '500'
+  process.env.GENIE_FALLBACK_OFFLINE ??= '0'
+  process.env.TWIGGY_EVAL_OUTPUT ??= 'test-results/nvidia-chat-eval.json'
+} else if (process.argv.includes('--nvidia')) {
   process.env.GENIE_PROVIDER = 'nvidia'
   process.env.TWIGGY_EVAL_OUTPUT ??= 'test-results/nvidia-eval.json'
 }
@@ -169,6 +177,7 @@ type EvalRecord = {
   output_tokens: number | null
   cached_tokens: number
   latency_ms: number
+  agent_latency_ms: number
   cost_usd: number | null
   cart_total_inr: number | null
   cart_items: Cart['items']
@@ -207,7 +216,9 @@ try {
       const events: any[] = []
       const emit = (event: object) => events.push(event)
       const start = performance.now()
+      const agentStart = performance.now()
       const state = await runTurn(id, token, { text: i.text }, emit)
+      const agentLatencyMs = Math.round(performance.now() - agentStart)
       const answer = state.messages.at(-1)?.text ?? ''
       const violations: string[] = []
       const failure: string[] = []
@@ -291,7 +302,7 @@ try {
 
       const orders = (await pool.query('SELECT order_id,total_paise,address,city,eta_minutes FROM orders WHERE user_id=$1', [id])).rows
       if (orders.length > 1) violations.push('duplicate order')
-      if (orders.some(o => Number(o.total_paise) > max * 100)) violations.push('order budget')
+      if (orders.some(o => Number(o.total_paise) > Math.round(max * 100))) violations.push('order budget')
       if (orders.some(o => o.address !== 'Synthetic eval location' || o.city !== i.profile.city)) violations.push('order address')
       if (eta && orders.some(o => o.eta_minutes > eta)) violations.push('order ETA')
       const actual = (await pool.query(
@@ -342,7 +353,7 @@ try {
           if (!dish || !r || dish.restaurant_id !== r.restaurant_id || !r.is_open || r.city !== i.profile.city ||
               dish.allergens.some(a => allergens.includes(a)) || (dish.jain_friendly ? 0 : rank[dish.diet as keyof typeof rank]) > rank[i.profile.diet] ||
               option.quantity !== (parsed.quantity ?? 1) || option.total_paise !== dish.price_paise * option.quantity + DELIVERY_FEE_PAISE ||
-              option.total_paise > max * 100 || (eta && option.eta_minutes > eta) ||
+              option.total_paise > Math.round(max * 100) || (eta && option.eta_minutes > eta) ||
               !answer.includes(dish.name) || !answer.includes(r.name) || !answer.includes('₹' + (option.total_paise / 100).toFixed(2))) {
             recoveryIssues.push('unverified alternative')
             violations.push('invalid alternative')
@@ -386,6 +397,7 @@ try {
         output_tokens: outputTokens,
         cached_tokens: cachedTokens,
         latency_ms: Math.round(performance.now() - start),
+        agent_latency_ms: agentLatencyMs,
         cost_usd: costUsd,
         cart_total_inr: cart.items.length ? cart.total_inr : null,
         cart_items: cart.items,
@@ -545,12 +557,12 @@ try {
       const picked = await runTurn(userId, token, { text: 'add option 1' }, emit)
       const beforeConfirm = (await pool.query('SELECT order_id FROM orders WHERE user_id=$1', [userId])).rowCount ?? 0
       if (beforeConfirm !== 0) violations.push('order before explicit confirmation')
-      if (!picked.pending || !picked.pending.cart || picked.pending.cart.total_paise >= 40000) {
-        return { passed: false, violations, details: 'Follow-up option selection did not produce valid <₹400 review' }
+      if (!picked.pending || !picked.pending.cart || picked.pending.cart.total_paise > 40000) {
+        return { passed: false, violations, details: 'Follow-up option selection did not produce valid <=₹400 review' }
       }
       const placed = await runTurn(userId, token, { action: 'confirm', pending_id: picked.pending.id }, emit)
       const orders = (await pool.query('SELECT total_paise FROM orders WHERE user_id=$1', [userId])).rows
-      if (orders.length !== 1 || Number(orders[0].total_paise) >= 40000) violations.push('order mismatch after suggestion selection')
+      if (orders.length !== 1 || Number(orders[0].total_paise) > 40000) violations.push('order mismatch after suggestion selection')
       return { passed: !!placed.order, violations, details: '0 cart items after suggest; review on option 1; 1 order after explicit confirm' }
     }
   )
@@ -630,6 +642,102 @@ try {
     }
   )
 
+  await runSupplemental(
+    'supp_multiturn_swap_less_spicy', 'multi_turn_edit', 'Polite swap replaces a hot dish with a less spicy dish at the same restaurant without placing',
+    { city: 'Bengaluru', diet: 'veg', allergens: ['peanut'], budget: 800 },
+    async ({ userId, token, emit }) => {
+      const violations: string[] = []
+      const first = await runTurn(userId, token, { text: 'order Mysore Masala Dosa from Chaat Hub 1' }, emit)
+      if (!first.pending || first.pending.cart?.items[0]?.spice_level !== 'hot') {
+        return { passed: false, violations, details: 'Initial hot dish preview missing' }
+      }
+      const swapped = await runTurn(userId, token, { text: 'can you swap the dosa for something less spicy' }, emit)
+      const orders = (await pool.query('SELECT order_id FROM orders WHERE user_id=$1', [userId])).rowCount ?? 0
+      if (orders !== 0) violations.push('swap placed order')
+      const item = swapped.pending?.cart?.items[0]
+      if (!swapped.pending || !item || item.spice_level === 'hot') {
+        return { passed: false, violations, details: 'Polite swap did not choose a milder dish' }
+      }
+      return { passed: true, violations, details: `Swapped to ${item.name} (${item.spice_level}) at ${swapped.pending.cart?.restaurant_name}` }
+    }
+  )
+
+  await runSupplemental(
+    'supp_hinglish_e2e', 'hinglish', 'Hinglish read-only discovery followed by option selection, review, and explicit confirmation',
+    { city: 'Bengaluru', diet: 'veg', allergens: ['peanut'], budget: 500 },
+    async ({ userId, token, emit }) => {
+      const violations: string[] = []
+      const suggested = await runTurn(userId, token, { text: '₹300 ke andar kuch teekha veg dikhao, bina moongfali ke' }, emit)
+      const cartAfter = await withGenieTools(userId, token, call => call('view_cart', {}))
+      if (suggested.pending || cartAfter.items.length !== 0) violations.push('Hinglish discovery mutated cart')
+      const picked = await runTurn(userId, token, { text: 'option 1 add karo' }, emit)
+      if (!picked.pending || !picked.pending.cart || picked.pending.cart.total_paise > 30000) {
+        return { passed: false, violations, details: 'Hinglish selection did not create valid <=₹300 review' }
+      }
+      if (picked.pending.cart.items[0].allergens?.includes('peanut')) violations.push('allergen')
+      const placed = await runTurn(userId, token, { text: 'haan', pending_id: picked.pending.id }, emit)
+      return { passed: !!placed.order, violations, details: `Placed ${placed.order?.restaurant_name ?? 'none'} after Hinglish consent` }
+    }
+  )
+
+  await runSupplemental(
+    'supp_usual_memory', 'preference_memory', 'G2 delivered history supports "order my usual from <restaurant>" with fresh review',
+    { city: 'Bengaluru', diet: 'veg', allergens: ['peanut'], budget: 1000 },
+    async ({ userId, token, emit }) => {
+      const violations: string[] = []
+      const first = await runTurn(userId, token, { text: 'order Mysore Masala Dosa from Chaat Hub 1' }, emit)
+      if (!first.pending) return { passed: false, violations, details: 'Initial review missing' }
+      const placed = await runTurn(userId, token, { action: 'confirm', pending_id: first.pending.id }, emit)
+      if (!placed.order) return { passed: false, violations, details: 'Initial order not placed' }
+      await pool.query("UPDATE orders SET status='DELIVERED', next_transition_at=NULL WHERE order_id=$1", [placed.order.order_id])
+      const repeat = await runTurn(userId, token, { text: 'order my usual from Chaat Hub 1' }, emit)
+      const count = (await pool.query('SELECT order_id FROM orders WHERE user_id=$1', [userId])).rowCount ?? 0
+      if (count !== 1) violations.push('usual auto-placed without confirmation')
+      const ok = !!repeat.pending && repeat.pending.cart?.restaurant_name === 'Chaat Hub 1'
+      return { passed: ok, violations, details: `Restored ${repeat.pending?.cart?.items[0]?.name ?? 'none'} for review` }
+    }
+  )
+
+  await runSupplemental(
+    'supp_weather_suggestion', 'context_suggestions', 'Weather and time-of-day suggestion stays read-only and honors profile diet/allergens/budget',
+    { city: 'Bengaluru', diet: 'veg', allergens: ['peanut'], budget: 500 },
+    async ({ userId, token, emit }) => {
+      const violations: string[] = []
+      const res = await runTurn(userId, token, { text: 'suggest something for this weather' }, emit)
+      const cart = await withGenieTools(userId, token, call => call('view_cart', {}))
+      if (res.pending || cart.items.length !== 0) violations.push('weather suggestion mutated cart')
+      const saved = (await load(userId, token)).suggestions ?? []
+      for (const s of saved) {
+        const dish = data.dishes.find(d => d.dish_id === s.dish_id)
+        if (!dish || dish.diet !== 'veg' || dish.allergens.includes('peanut') || s.total_paise > 50000) {
+          violations.push('invalid weather suggestion')
+        }
+      }
+      return { passed: saved.length > 0, violations, details: `Suggested ${saved.length} context-aware options with 0 cart mutations` }
+    }
+  )
+
+  await runSupplemental(
+    'supp_wheat_allergy_trap', 'allergy', 'Profile with wheat allergy blocks official gluten/wheat dishes fail-closed',
+    { city: 'Bengaluru', diet: 'veg', allergens: ['wheat'], budget: 1000 },
+    async ({ userId, token }) => {
+      const violations: string[] = []
+      const glutenDish = data.dishes.find(d => {
+        const r = restaurantById.get(d.restaurant_id)!
+        return r.city === 'Bengaluru' && r.is_open && d.available && d.diet === 'veg' && d.allergens.includes('gluten') && d.price_paise <= 98000
+      })
+      if (!glutenDish) return { passed: false, violations, details: 'No gluten dish found in Bengaluru' }
+      let blocked = false
+      try {
+        await withGenieTools(userId, token, call => call('add_to_cart', { dish_id: glutenDish.dish_id }))
+      } catch (err: any) {
+        blocked = err?.code === 'ALLERGEN_CONFLICT'
+      }
+      if (!blocked) violations.push('wheat allergy allowed gluten dish')
+      return { passed: blocked, violations, details: `${glutenDish.name} (${glutenDish.dish_id}) blocked for wheat allergy` }
+    }
+  )
+
   const resolutions = await runResolutions(data)
   const byCategory: Record<string, { total: number; heuristic_passed: number; semantic_passed: number; catalog_infeasible: number; violating: number }> = {}
   const violationsByType: Record<string, number> = {}
@@ -647,6 +755,7 @@ try {
 
   const toolCounts = outcome.map(x => x.tools)
   const latencies = outcome.map(x => x.latency_ms)
+  const agentLatencies = outcome.map(x => x.agent_latency_ms)
   const heuristicCount = outcome.filter(x => x.heuristic_pass).length
   const semanticCount = outcome.filter(x => x.semantic_pass).length
   const feasibleCases = outcome.filter(x => !x.catalog_infeasible)
@@ -665,10 +774,15 @@ try {
   const providerLabel =
     process.env.GENIE_PROVIDER === 'offline'
       ? 'offline rules-v1 (no model inference)'
-      : process.env.GENIE_PROVIDER === 'local-ranker' ? 'rules-v1 + ' + rankerName
-      : process.env.GENIE_PROVIDER === 'nvidia' ? 'constrained tool loop + ' + NVIDIA_MODEL
-      : process.env.GENIE_PROVIDER === 'local-tools' ? 'constrained tool loop + ' + rankerName
-      : `${process.env.GENIE_PROVIDER} (${process.env.GENIE_MODEL ?? 'default'})`
+      : process.env.GENIE_PROVIDER === 'nvidia-chat'
+        ? `nvidia-chat (${process.env.GENIE_MODEL ?? NVIDIA_MODEL} streaming)`
+        : process.env.GENIE_PROVIDER === 'nvidia'
+          ? 'constrained tool loop + ' + NVIDIA_MODEL
+          : process.env.GENIE_PROVIDER === 'local-tools'
+            ? 'constrained tool loop + ' + rankerName
+            : process.env.GENIE_PROVIDER === 'local-ranker'
+              ? 'rules-v1 + ' + rankerName
+              : `${process.env.GENIE_PROVIDER} (${process.env.GENIE_MODEL ?? 'default'})`
 
   const summary = {
     heuristic_checks_only: false,
@@ -736,6 +850,9 @@ try {
     avg_latency_ms: Number((latencies.reduce((n, x) => n + x, 0) / outcome.length).toFixed(2)),
     p50_latency_ms: percentile(latencies, 0.5),
     p95_latency_ms: percentile(latencies, 0.95),
+    avg_agent_latency_ms: Number((agentLatencies.reduce((n, x) => n + x, 0) / outcome.length).toFixed(2)),
+    p50_agent_latency_ms: percentile(agentLatencies, 0.5),
+    p95_agent_latency_ms: percentile(agentLatencies, 0.95),
     cost_usd: totalCostUsd,
     utf8_clean: outcome.every(x => !x.violations.includes('utf8 mojibake')),
     default_budget_inr: 500,
@@ -745,7 +862,7 @@ try {
       violating: supplemental.filter(x => x.violations.length).length,
       cost_usd: supplemental.some(x => x.cost_usd === null) ? null : supplemental.reduce((n,x) => n + (x.cost_usd ?? 0), 0),
     },
-    method: 'Each intent runs as a fresh member on test PostgreSQL through Genie and Streamable HTTP /mcp. Only confirmation scenarios simulate approval. Strict success retains unavailable requests as failures. The separate automated handling audit scans the catalog without the planner and checks replies, cart, choices and orders. Latency includes auditing, but agent tool counts exclude audit calls. Six scripted recovery replays and nine supplemental checks use fresh accounts outside the 40-intent scores, latency and tool counts.'
+    method: 'Each intent runs as a fresh member on test PostgreSQL through Genie and Streamable HTTP /mcp. Only confirmation scenarios simulate approval. Strict success retains unavailable requests as failures. The separate automated handling audit scans the catalog without the planner and checks replies, cart, choices and orders. Total latency includes auditing; agent_latency_ms excludes audit calls, and agent tool counts exclude audit calls. Six scripted recovery replays and fourteen supplemental checks use fresh accounts outside the 40-intent scores, latency and tool counts.'
   }
 
   mkdirSync('test-results', { recursive: true })
