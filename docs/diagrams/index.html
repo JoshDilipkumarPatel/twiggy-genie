@@ -7,25 +7,27 @@
   <style>
     :root {
       color-scheme: light dark;
-      --bg: #f8f5ef;
-      --surface: #fffdf9;
-      --border: #e5ddd0;
-      --text: #1f1b16;
-      --muted: #5d544a;
-      --accent: #c85a32;
-      --accent-soft: #faeae2;
-      --teal: #0f766e;
+      --bg: #f4f6f9;
+      --surface: #ffffff;
+      --border: #d5dce6;
+      --text: #0f141c;
+      --muted: #475569;
+      --accent: #0f766e;
+      --accent-text: #ffffff;
+      --accent-soft: #e6f4f2;
+      --teal: #0b5f59;
     }
     @media (prefers-color-scheme: dark) {
       :root {
-        --bg: #111317;
-        --surface: #191d24;
-        --border: #2b313c;
-        --text: #f3f4f6;
-        --muted: #a1a9b8;
-        --accent: #e07a52;
-        --accent-soft: #2e201b;
-        --teal: #2dd4bf;
+        --bg: #0f141c;
+        --surface: #161d28;
+        --border: #283242;
+        --text: #f1f5f9;
+        --muted: #a3b1c6;
+        --accent: #2dd4bf;
+        --accent-text: #0b1218;
+        --accent-soft: #132d2b;
+        --teal: #5eead4;
       }
     }
     * { box-sizing: border-box; }
@@ -84,7 +86,7 @@
       font-weight: 600;
       font-size: 0.92rem;
     }
-    a.btn-primary { background: var(--accent); color: #fff; }
+    a.btn-primary { background: var(--accent); color: var(--accent-text); }
     a.btn-secondary { border: 1px solid var(--border); color: var(--text); background: transparent; }
     .docs {
       background: var(--surface);
