@@ -1,6 +1,6 @@
 # Fictional development data
 
-These files were authored with AI assistance for the local Twiggy Genie simulator. The organizers' restaurant, menu and intent files were unavailable when this fixture was made. No downloaded restaurant records, Kaggle recipes, allergy labels or competitor solutions are included. Use a separate import and database for the official files when they arrive.
+These files were authored with AI assistance for the local Twiggy Genie simulator. The organizers' restaurant, menu and intent files were unavailable when this fixture was made. The official catalog was subsequently received and now powers the public deployment; these files remain isolated synthetic test data. No downloaded restaurant records, Kaggle recipes, allergy labels or competitor solutions are included. Use a separate import and database for the official files as described in [the official data contract](../../docs/DATA_CONTRACT.md).
 
 ## Reproduction
 

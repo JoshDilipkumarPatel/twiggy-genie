@@ -22,10 +22,11 @@ Three independently demonstrable interfaces: a seeded commerce API, an authentic
 | Next.js / React frontend | **React 19 + Vite 8** SPA served by Express 5 (`web/` → `dist/`) | Eliminates a second SSR runtime; keeps deployment to a single container and fast builds (`< 1s`). |
 | Vercel AI SDK agent loop | **Hybrid server-controlled Genie** (`offline`, `nvidia-hybrid`, `local-ranker`, `local-tools`, read-only free-form adapters) | Unconstrained free-form tool calling scored only `14/40` strict with violations; keeping quantity, pricing, matching, and checkout tokens in server code achieved `34/40` strict (`34/34` feasible), `40/40` handling, and `0` violations. |
 | Single bearer token auth | **OAuth 2.1 + S256 PKCE DCR** + scoped `web`/`mcp`/`genie`/`assistant` tokens + **24h expiring demo accounts** (`POST /api/auth/demo`) | Supports Claude/Cursor/Inspector flows cleanly with instant cascading logout revocation and isolated judge testing. |
-| Basic SQL polling | **PostgreSQL `LISTEN/NOTIFY` (`twiggy_events`) + SSE** with 3.5s/22s watchdog polling fallback | Delivers live order tracking and group-cart updates with zero Redis/Kafka infrastructure cost. |
-| Core ordering only | Added **split-kitchen deliveries**, **30m shared group carts**, **EN/Hinglish/Hindi voice** (with Devanagari transliteration), **Lunch Club / Meal Planner / Order Help**, **vision craving extraction**, and **18/18 red-team suite** | Covers every mandatory, good-to-have, and bonus requirement with full automated verification. |
+| Basic SQL polling | **Persistent PostgreSQL LISTEN/NOTIFY + SSE; Vercel on-demand DB snapshot SSE** with watchdog polling fallback | Delivers live order tracking and group-cart updates with zero Redis/Kafka infrastructure cost. |
+| Core ordering only | Added **split-kitchen deliveries**, **30m shared group carts**, **EN/Hinglish/Hindi voice** (with Devanagari transliteration), **Lunch Club / Meal Planner / Order Help**, **vision craving extraction**, and **18/18 red-team suite** | Implements the listed mandatory, good-to-have, and bonus features; published automated checks and live smoke tests cover specific flows, not hidden judge requirements or physical microphone accuracy. |
 
 ## Related Documentation
+- [Verified Vercel deployment](VERCEL_DEPLOYMENT.md) — public runtime, free-plan limitations and live smoke results
 - [README.md](../README.md) — Quick start, feature status, MCP contract & latest verified evaluation results
 - [ARCHITECTURE.md](../ARCHITECTURE.md) — Module boundaries, schema & trade-offs
 - [SYSTEM_DESIGN.md](../SYSTEM_DESIGN.md) — End-to-end flows, pool isolation, failure modes & scaling roadmap

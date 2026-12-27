@@ -49,10 +49,10 @@ No shared hardcoded password is needed — every tester gets an isolated user ac
 | **M6** | Reproducible evals (25+ intents) | Complete | All 40 official intents + 6 recovery replays + 14 supplemental checks via `npm run eval` (34/40 strict, 34/34 feasible, 40/40 handling, 0 violations). |
 | **G1** | Streaming replies & readable tool trace | Complete | Incremental NDJSON streaming with expandable tool calls, args, guardrail badges, and latency (`web/chat.tsx`). |
 | **G2** | Preference memory from past orders | Complete | Delivered-order `"order my usual"` chip and kitchen-specific memory (`src/genie/state.ts`). |
-| **G3** | Live order tracking pushed into chat | Complete | PostgreSQL `LISTEN/NOTIFY` realtime bus + `/api/orders/events` SSE with automatic polling fallback (`web/orders.tsx`). |
+| **G3** | Live order tracking pushed into chat | Complete | Bounded `/api/orders/events` SSE, with PostgreSQL LISTEN/NOTIFY on persistent hosts and on-demand database snapshots on Vercel; browser polling fallback (`web/orders.tsx`). |
 | **Bonus** | Voice ordering (EN / Hinglish / Hindi) | Complete | Hands-free voice panel with `EN / Hinglish` (`en-IN`) ↔ `हिन्दी` (`hi-IN`) toggle, bilingual TTS, waveform, and action-bound voice approvals (`web/voice.tsx`, `scripts/voice-check.ts`). |
 | **Bonus** | Hinglish & Devanagari support | Complete | Devanagari transliteration (`src/shared/devanagari.ts`), spoken Hindi budgets/durations/allergens/swaps/ordinals, and Hinglish replies (`hinglish-voice.test.ts`). |
-| **Bonus** | Group orders via shared link | Complete | 30-minute revocable invite links, real-time SSE guest attribution, itemized bill split, dynamic contributor allergen/diet enforcement (`sharing.integration.ts`). |
+| **Bonus** | Group orders via shared link | Complete | 30-minute revocable invite links, real-time SSE guest attribution, versioned snapshot reconciliation across Vercel instances, itemized bill split, dynamic contributor allergen/diet enforcement (`sharing.integration.ts`, `scripts/remote-browser.ts`). |
 | **Bonus** | Time-of-day & weather suggestions | Complete | IST meal-slot + city weather context service with deterministic fallback (`GET /api/context`, `src/genie/context.ts`). |
 | **Product** | Browse, For you, Lunch Club, Meal Planner, My Food, Order Help, Inspector | Complete | Full visual kitchen browser, multi-kitchen Lunch Club basket optimizer, weekly plans, monthly CSV statements, delivery photos/feedback, expandable Order History receipts, Safety & MCP Inspector (`meal-check.ts`, `delivery-check.ts`). |
 
@@ -64,7 +64,7 @@ No shared hardcoded password is needed — every tester gets an isolated user ac
 
 ## MCP contract
 
-Send the following JSON to `POST /api/eval/token` on the web origin. Each request creates a fresh isolated user and returns `{"token":"..."}`. The bearer lasts one hour and grants MCP access only. Use one token for the whole conversation. Replace the local origin with the deployed HTTPS origin for remote tests.
+Send the following JSON to `POST /api/eval/token` on the web origin. Each request creates a fresh isolated user and returns `{"token":"..."}`. The bearer lasts one hour and grants MCP access only. Use one token for the whole conversation. Replace the local origin with `https://twiggy-genie-josh.vercel.app` for remote tests. Opening `/mcp` without a credential returns HTTP 401 by design; OAuth discovery is at [the protected-resource endpoint](https://twiggy-genie-josh.vercel.app/.well-known/oauth-protected-resource).
 
 ```powershell
 $body = @{diet='veg'; allergens=@('peanut'); city='Bengaluru'; budget=500} | ConvertTo-Json
@@ -223,6 +223,10 @@ The [separate adversarial suite](docs/redteam-summary.json) recorded 18/18 passe
 
 ## Deployment
 
+### Verified public deployment (Vercel Hobby + Neon Free)
+
+The submitted [live application](https://twiggy-genie-josh.vercel.app) runs the Dockerized Node/React app on Vercel Container Runtime with a TLS-verified Neon PostgreSQL database seeded from the official catalog. `TWIGGY_ON_DEMAND=1` uses request-driven order advancement and cleanup, bounded SSE database snapshots and client polling fallback (see [deployment notes](docs/VERCEL_DEPLOYMENT.md)). `GENIE_PROVIDER=offline` is the live configuration; local and hosted model experiments are separate. The app, health and official readiness returned HTTP 200, and the authenticated MCP and incognito group-cart flows passed live. Free hosting has usage limits and may cold-start.
+
 ### Temporary public demo
 
 With Docker running, the ZIP in place, npm dependencies installed and the `cloudflared` executable available, run `npm run demo:public`. Set `CLOUDFLARED_BIN` to the executable path if needed. The launcher rebuilds the frontend, seeds a separate local PostgreSQL demo database, and publishes the app over HTTPS using a Cloudflare Quick Tunnel. It uses the offline agent. Anyone with the URL can register or create an isolated test user. Use fictional data.
@@ -233,11 +237,11 @@ Wait for the public readiness check, then copy the printed web and MCP URLs. Use
 
 Build with `docker build -t twiggy-genie .`. Use a persistent PostgreSQL database and one running app replica behind an HTTPS proxy that preserves Host, forwards client IP and streams responses without buffering. Set `PUBLIC_ORIGIN` to the canonical HTTPS origin, `TRUST_PROXY` to the trusted hop count, and `DATABASE_URL` to a TLS-verified PostgreSQL URL. Set `DATABASE_CA_CERT` if the database uses a private CA.
 
-For production, set independent random `OAUTH_CSRF_SECRET` and `GENIE_STATE_KEY` secrets of at least 32 characters and keep them stable across restarts. With a transaction pooler, mark the pooled URL with `pgbouncer=true` or `pool_mode=transaction` and supply `DATABASE_DIRECT_URL` for the same database. The default production settings use up to eight commerce connections, six chat locks and one listener. Reserve extra connections for administration. Keep a single replica while login limits, SSE caps and metrics are process-local.
+For production, set independent random `OAUTH_CSRF_SECRET` and `GENIE_STATE_KEY` secrets of at least 32 characters and keep them stable across restarts. With a transaction pooler, mark the pooled URL with `pgbouncer=true` or `pool_mode=transaction` and supply `DATABASE_DIRECT_URL` (or Neon’s `DATABASE_URL_UNPOOLED`) for the same database. Neon pooler hostnames are recognized automatically. The persistent-host defaults are up to eight commerce connections, six chat locks and one listener; the Vercel deployment uses four commerce connections and three chat locks per process, without a dedicated listener. Reserve extra connections for administration. Keep a single replica while login limits, SSE caps and metrics are process-local.
 
 Fly and Render use `node src/setup.ts --deploy`. This applies pending migrations, checks readiness and seeds a fresh database from the private mounted archive. An unseeded database without the archive stops deployment with setup instructions. If the release job cannot access the archive, seed the same database first from a trusted environment.
 
-Run the image once with command `node src/setup.ts` and the official ZIP mounted read-only at `TWIGGY_OFFICIAL_ZIP`. Then start the default command with the same database and origin. The server no longer needs the ZIP. Check `GET /ready` with the public Host header. The simulator and event bus require a continuous process. For a separate local demo set `TWIGGY_DEMO_DB=1` during both setup and start.
+Run the image once with command `node src/setup.ts` and the official ZIP mounted read-only at `TWIGGY_OFFICIAL_ZIP`. Then start the default command with the same database and origin. The server no longer needs the ZIP. Check `GET /ready` with the public Host header. The persistent-host ticker and LISTEN/NOTIFY bus require a continuous process; on-demand mode instead advances due orders on scoped requests and reconciles database snapshots. For a separate local demo set `TWIGGY_DEMO_DB=1` during both setup and start.
 
 Before sharing a URL, confirm `GET /ready` returns HTTP 200 with `{"ready":true,"catalog":"official"}`. This checks database access, all migrations, key columns and catalogue counts. `/health` only checks process liveness. The following checks create fictional users and simulated orders against the designated demo. The SDK check takes over five minutes to verify expiry and the full lifecycle.
 
@@ -247,15 +251,15 @@ node scripts/remote-browser.ts https://YOUR-DEMO-HOST
 node scripts/voice-check.ts https://YOUR-DEMO-HOST --list
 ```
 
-The repository includes [Docker](Dockerfile), [Render](render.yaml) and [Fly](fly.toml) configuration. A persistent HTTPS endpoint still requires hosting and a seeded database. Never commit the source archive, credentials, raw evaluation logs or local reports.
+The repository includes [Docker](Dockerfile), [Render](render.yaml) and [Fly](fly.toml) configuration. The verified public Vercel endpoint uses the Dockerfile and independently seeded hosted database. Never commit the source archive, credentials, raw evaluation logs or local reports.
 
 ## Architecture & System Design
 
 Both diagrams are source-backed and generated with Archify (see [ARCHITECTURE.md](ARCHITECTURE.md) for module boundaries/trade-offs and [SYSTEM_DESIGN.md](SYSTEM_DESIGN.md) for end-to-end flows, pool isolation, failure modes, and scaling):
 
 - **Interactive Live Viewer (GitHub Pages):** [Open Diagram Hub](https://joshdilipkumarpatel.github.io/twiggy-genie/) · [Interactive Architecture](https://joshdilipkumarpatel.github.io/twiggy-genie/architecture.html) · [Interactive System Design](https://joshdilipkumarpatel.github.io/twiggy-genie/system-design.html) *(deployed via [`.github/workflows/pages.yml`](.github/workflows/pages.yml); offline copies live in [`docs/diagrams/`](docs/diagrams/))*
-- **System Architecture SVG** ([`docs/architecture.svg`](docs/architecture.svg)) — React 19 web client, external MCP clients, Express 5 gateway, Auth & OAuth 2.1, modular Genie agent, shared stateless `/mcp` + Commerce & Policy authority, PostgreSQL 16, and LISTEN/NOTIFY SSE bus.
-- **Production System Design SVG** ([`docs/system-design.svg`](docs/system-design.svg)) — single-replica container behind Fly.io/Render TLS proxy, Host/CSRF/rate-limit gate, dual PostgreSQL pool isolation (`pool:8` vs `chatLocks:6`), non-blocking direct cart routes, atomic PG AI quota + vision gate, transactional checkout, and 1s simulator / 5m expiry GC.
+- **System Architecture SVG** ([`docs/architecture.svg`](docs/architecture.svg)) — React 19 web client, external MCP clients, Express 5 gateway, Auth & OAuth 2.1, modular Genie agent, shared stateless `/mcp` + Commerce & Policy authority, PostgreSQL, and persistent-host LISTEN/NOTIFY SSE bus; the hosted on-demand adaptation is described in [deployment notes](docs/VERCEL_DEPLOYMENT.md).
+- **Production System Design SVG** ([`docs/system-design.svg`](docs/system-design.svg)) — reference persistent-container topology behind a TLS proxy, Host/CSRF/rate-limit gate, dual PostgreSQL pool isolation (defaults `pool:8` vs `chatLocks:6`), non-blocking direct cart routes, atomic PG AI quota + vision gate, transactional checkout, and 1s simulator / 5m expiry GC. These generated diagrams predate the Vercel on-demand adaptation; the accompanying Markdown documents the live differences.
 
 ![Twiggy Genie Architecture](docs/architecture.svg)
 
@@ -265,7 +269,7 @@ Both diagrams are source-backed and generated with Archify (see [ARCHITECTURE.md
 
 AI tools were used both during development and as optional runtime inference adapters, with all safety invariants enforced deterministically in server code:
 
-- **Development assistance:** AI coding assistants (Codex and Antigravity / Gemini) helped design the PostgreSQL schema and locking order, draft TypeScript backend/MCP/React code, perform security and UI audits, author unit/integration/Playwright/red-team tests, generate the Archify architecture and system design diagrams (`docs/architecture.svg`, `docs/system-design.svg`), and write documentation. Every generated change was validated against live Docker PostgreSQL 16 tests, real MCP SDK clients, Playwright browser checks, and GitHub Actions CI.
+- **Development assistance:** AI coding assistants (Codex and Antigravity / Gemini) helped design the PostgreSQL schema and locking order, draft TypeScript backend/MCP/React code, perform security and UI audits, author unit/integration/Playwright/red-team tests, generate the Archify architecture and system design diagrams (`docs/architecture.svg`, `docs/system-design.svg`), and write documentation. The release was validated using Docker PostgreSQL 16 tests, real MCP SDK clients, Playwright browser checks, GitHub Actions CI, and public Vercel smoke tests.
 - **Runtime inference modes:** The default `offline` mode runs zero LLM calls (`$0`). Optional `nvidia-hybrid` (`nvidia/nemotron-3.5-lightning-30b-a3b`), `local-ranker`/`local-tools` (Qwen), and vision (`nvidia/nemotron-3.5-super-vl-120b-a12b`) modes handle preference interpretation, constrained dish ranking, and photo craving extraction while server code retains exclusive authority over allergens, diet, budget, quantities, and checkout confirmation IDs.
 - **Full chronological milestone log:** See [WORKLOG.md](WORKLOG.md) for every architectural decision and dated verification pass.
 

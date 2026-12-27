@@ -114,6 +114,13 @@
 - **Archify Diagrams & System Design (`19a97c0` + final sync):** Generated and visually verified both source-backed Archify diagrams (`docs/architecture.svg` & `docs/system-design.svg`, pinned to `a06263c`), authored `SYSTEM_DESIGN.md`, published clean interactive HTML viewers + landing hub under `docs/diagrams/` with `.github/workflows/pages.yml` for GitHub Pages hosting, and refreshed `docs/workspace.png`, `docs/RESEARCH.md`, `docs/eval-summary.json`, `docs/redteam-summary.json`, `ARCHITECTURE.md`, `SECURITY.md`, and `README.md`.
 - **Final Verification:** Passed `typecheck`, `check-boundaries` (91 files), `45/45` unit tests, production Vite build, `3/3` catalog checks, `83/83` synthetic PG tests, `58/58` official PG tests, `34/40` strict eval (`34/34` feasible, `40/40` handling, `0` violations, `6/6` recovery, `14/14` supplemental), `18/18` red-team checks, `proxy-check`, fresh Playwright `browser-check`, and `0` high/critical production `npm audit` vulnerabilities.
 
+## Verified Vercel/Neon Public Release (27 December 2026)
+
+- Kept the official ZIP and connection credentials out of Git; seeded Neon Free over verified TLS with 18 migration files, 120 restaurants, 3,000 dishes, and the official archive digest. Resolved Windows DNS failure with a local, noncommitted, TLS-preserving hostname resolution fallback.
+- Added Vercel on-demand lifecycle support (`db73167`): direct Neon session connection, no idle ticker/listener, transactional order catch-up, bounded SSE snapshots, and request-scoped expiry cleanup. The live planner remains offline (no paid LLM inference).
+- Fixed a live cross-instance group refresh timeout (`aa7a5aa`): reconcile server cart versions even when the guest notice is absent. Verified an independent incognito guest added Pav Bhaji and the host cart changed from ₹112 to ₹204 without manual refresh; the old review was invalidated and the split updated to ₹102 each.
+- Reconciled GitHub branches and deployed the tested main commit (`5bde309`): both histories preserved; GitHub CI and Pages passed. Full local `npm run verify` and live browser smoke exited 0; public UI, health, official readiness and MCP OAuth discovery returned 200; unauthenticated MCP returned the intended 401. The submitted URL remains [Twiggy Genie](https://twiggy-genie-josh.vercel.app). See [deployment evidence](docs/VERCEL_DEPLOYMENT.md).
+
 ## AI Assistance Disclosure
 
 AI coding assistants helped draft the architecture, implement features, review code, write documentation and generate tests. The dated verification notes distinguish recorded benchmarks from checks on the current changes.

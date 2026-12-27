@@ -25,7 +25,7 @@
 - Group invites require a signed-in same-city guest. Anyone with a forwarded link meeting those conditions can view the item list and add eligible items. Share only with trusted guests. Tests cover invite rotation, revocation, expiry, concurrent edits, stale approvals, combined limits and owner-only checkout. `lockCart` re-locks every active contributor's live profile in canonical order and checkout binds every contributor's `policy_version` into the preview snapshot, so a post-preview guest diet or allergen change invalidates stale quotes dynamically without exposing private guest exclusions on the host summary.
 Automated tests (`npm test`, `npm run test:official`, `scripts/proxy-check.ts`, `scripts/eval.ts`, `scripts/browser-check.ts`) verify:
 - Cross-tenant cart, preview, placement, tracking, and cancellation rejection across REST and `/mcp`.
-- Forged, expired, revoked, wrong-audience, and replayed tokens; cascading web logout revocation (including immediate SSE disconnect).
+- Forged, expired, revoked, wrong-audience, and replayed tokens; cascading web logout revocation (local SSE disconnect and continued session verification on bounded on-demand streams).
 - Allergen alias normalization, dairy (`milk`) Edit Profile round-trip preservation, unknown allergen metadata fail-closed, diet conflicts, closed restaurants, and cross-city rejection.
 - 10 concurrent placement retries yielding 1 order; cart/profile/price/open-status changes invalidating previews; >₹2,000 two-step confirmation; compound-yes edit guard (`"yes, but make it two"` and `"yes, but swap..."`).
 - Real injected catalog descriptions (`R058`, `R041`, `R111`) during both ordering and suggestion modes.
@@ -33,10 +33,10 @@ Automated tests (`npm test`, `npm run test:official`, `scripts/proxy-check.ts`, 
 - `TRUST_PROXY=1` per-client `X-Forwarded-For` rate-limit isolation and strict `Host` enforcement (`scripts/proxy-check.ts`).
 - Managed `DATABASE_URL` query parameter validation with verified TLS enforcement (`tests/accounts.test.ts`).
 
-## Remaining Limitations & Pre-Release Gates
+## Remaining Limitations & Deployment Boundaries
 - Voice mode may transmit audio to browser vendors. A recognized phrase cannot verify the speaker’s identity. Use typed input in shared spaces. The local waveform keeps no recording.
 - NVIDIA and Hugging Face use server-side credentials and fixed API endpoints. User text can reach the configured provider. Keep hosted credentials off public demos unless you have appropriate access controls and provider spending limits.
 - Simulated commerce only: no real payments or deliveries, and dataset allergen tags cannot establish real-world kitchen cross-contamination safety.
 - External MCP `confirmation_id` / `high_value_confirmation_id` attest quote binding, not cryptographic proof of human presence on third-party MCP hosts.
-- Live hosted LLM providers (`groq`, `openai`, `gemini`) are mock-tested; live provider quality, cost, and injection resilience must be benchmarked with real credentials before public launch.
-- Temporary HTTPS passed an Inspector cart read and an independent SDK exercise of all eight tools. Persistent hosting, production database TLS and ongoing availability need separate validation.
+- Live hosted LLM providers (`groq`, `openai`, `gemini`) are mock-tested; live provider quality, cost, and injection resilience must be benchmarked with real credentials before enabling those providers publicly. The current public deployment uses the offline planner.
+- The stable public Vercel/Neon release passed HTTPS, verified-TLS database readiness, all eight authenticated MCP schemas/tools, simulated checkout, and live browser incognito group tests. See [deployment evidence](docs/VERCEL_DEPLOYMENT.md). Free-tier availability, cross-instance aggregated metrics/throttles, third-party evaluator scenarios, and real-world allergen/voice validation are not guarantees. Keep secrets out of Git, logs and shared links.

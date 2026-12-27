@@ -2,7 +2,7 @@
 
 The application imports the organizer's ZIP directly from disk. Set `TWIGGY_OFFICIAL_ZIP` to its path or use the default filename in the README. The archive stays outside Git and the application image. Its measured SHA-256 is `c05d33d4d9099778d618b759b38c6c995690047e83b50cb12ba56ad35ce5c68f`.
 
-The importer checks JSON and CSV agreement, IDs, counts, city coverage and references. The database records the source and digest. Setup rejects a different catalog in a seeded database. Tests use a separate database for the independently generated synthetic fixtures.
+The importer checks JSON and CSV agreement, IDs, counts, city coverage and references. The database records the source and digest. Setup rejects a different catalog in a seeded database. Tests use a separate database for the independently generated synthetic fixtures. The public Neon database was seeded privately from this exact digest, and the live readiness endpoint reported `catalog: official`. The 40 official intents are evaluation inputs, not restaurant or dish rows in the deployed database.
 
 | Source | Stored representation |
 | --- | --- |

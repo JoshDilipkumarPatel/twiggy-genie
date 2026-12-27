@@ -1,6 +1,6 @@
 # Twiggy Genie walkthrough
 
-All orders are simulated. Use fictional accounts. Start with the official dataset and the default offline planner. The local Qwen and hosted NVIDIA comparisons run separately.
+All orders are simulated. Use fictional accounts. Open [the live app](https://twiggy-genie-josh.vercel.app) in incognito and select a quick-start profile; it uses the seeded official dataset and offline planner. The local Qwen and hosted NVIDIA comparisons run separately.
 
 ## Show the order flow
 
@@ -8,7 +8,7 @@ All orders are simulated. Use fictional accounts. Start with the official datase
 2. Ask “Order something spicy under ₹300 in 30 minutes, no peanuts.” Open the tool trace and review the total including delivery. “Yes, but make it two” is an edit. When two exceed the cap, the original cart remains intact. Ask for a new review before confirming.
 3. After approval, watch live updates. Try cancelling while the order is still placed or accepted. Cancellation needs its own approval.
 4. With a fresh ₹3,000 account, say “Mujhe ek Mysore Masala Dosa from Chaat Hub 1 order kar do”. Open **Start group order**, create a link and open it in another signed-in browser profile in Bengaluru with the same budget. Add one dosa. Watch the host cart update and the earlier review disappear. Ask the host to make it six. The ₹2,078 total requires two separate approvals. Guests never receive checkout credentials.
-5. Connect an MCP client with a fresh evaluation token as described in the README. Use the remote verification scripts only on a demo deployment. They register synthetic identities and create simulated orders.
+5. Connect a compatible Streamable HTTP MCP client to [the public MCP endpoint](https://twiggy-genie-josh.vercel.app/mcp) with OAuth or a fresh evaluation token as described in the [README](../README.md#mcp-contract). A bare browser GET returns HTTP 401 by design. Use the remote verification scripts only on a demo deployment. They register synthetic identities and create simulated orders.
 
 ## Show voice and separate deliveries
 
@@ -36,10 +36,10 @@ The original request still counts as a strict failure. The saved offline and hyb
 
 ## Adversarial Red-Team & Interactive Voice Check
 
-Run `npm run redteam` (`18/18 passed, 0 bypasses`) to demonstrate prompt-injection stripping, jailbreak/exfiltration blocking, wheat→gluten & `ALLERGEN_UNKNOWN` fail-closed guards, fee-inclusive budget checks, `>₹2,000` double confirmation, forged/expired/mutated tokens, cross-tenant IDOR, 10-way concurrent `place_order` idempotency, and vision-note injection blocking. Open **Inspector** in the left rail (and click **Refresh** after actions) to inspect live `Postgres LISTEN/NOTIFY` state, per-tool p50/p95 latency, LLM cache hit rate, and guardrail block counters.
+Run `npm run redteam` (`18/18 passed, 0 bypasses`) to demonstrate prompt-injection stripping, jailbreak/exfiltration blocking, wheat→gluten & `ALLERGEN_UNKNOWN` fail-closed guards, fee-inclusive budget checks, `>₹2,000` double confirmation, forged/expired/mutated tokens, cross-tenant IDOR, 10-way concurrent `place_order` idempotency, and vision-note injection blocking. Open **Inspector** in the left rail (and click **Refresh** after actions) to inspect live realtime mode (on-demand database updates on Vercel; LISTEN/NOTIFY on persistent hosts), per-tool p50/p95 latency, LLM cache hit rate, and guardrail block counters.
 
 For interactive partial multi-dish ordering, try `“Order one pav bhaji and two masala dosa”` on a vegetarian Bengaluru ₹500 account: Genie adds the eligible `Pav Bhaji` to your cart for review immediately, skips `2 × masala dosa` (exceeds budget), and displays quick-action chips (`Try 1 × masala dosa`, `Browse masala dosa`). In voice chat, approve with **`“confirm order”`** or **`“yes place order”`** (bare `“yes”` is still rejected), watch live tool badges while speaking, or tap the inline Confirm/Decline chips.
 
 ## Evidence boundaries
 
-Use the README numbers for the exact run. Automated handling, original strict completion and follow-up recovery measure different outcomes. Neither a human review nor the private judge tasks have been scored. Temporary tunnels depend on the local machine and have no persistent hostname.
+Use the README numbers for the exact run. Automated handling, original strict completion and follow-up recovery measure different outcomes. Neither a human review nor the private judge tasks have been scored. The submitted Vercel/Neon URL is independent of the laptop; the temporary tunnel launcher is a separate local development option. The live browser and MCP smoke evidence is recorded in [deployment notes](VERCEL_DEPLOYMENT.md). Physical microphone quality and hidden judge cases remain unmeasured.

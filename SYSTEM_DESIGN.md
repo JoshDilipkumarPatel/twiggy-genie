@@ -5,7 +5,7 @@
 
 ![Twiggy Genie Production System Design](docs/system-design.svg)
 
-This document explains **how Twiggy Genie was engineered and how every runtime path behaves in production**. For module ownership, API endpoints, and trade-offs, see [ARCHITECTURE.md](ARCHITECTURE.md). For threat analysis, see [SECURITY.md](SECURITY.md).
+This document explains **how Twiggy Genie was engineered**, including the persistent-container reference topology in the generated diagrams and the currently verified [Vercel/Neon deployment](https://twiggy-genie-josh.vercel.app). See [the on-demand deployment notes](docs/VERCEL_DEPLOYMENT.md) for the live runtime configuration. For module ownership, API endpoints, and trade-offs, see [ARCHITECTURE.md](ARCHITECTURE.md). For threat analysis, see [SECURITY.md](SECURITY.md).
 
 ---
 
@@ -13,8 +13,8 @@ This document explains **how Twiggy Genie was engineered and how every runtime p
 
 - **One Authority, Three Clients:** Web REST routes, Twiggy's own Genie agent, and external MCP clients (`/mcp`) all execute through the exact same `src/commerce/` and `src/policy.ts` service boundary so guardrails never drift across channels.
 - **Deterministic Safety in Code:** Allergens (`wheat → gluten`, fail-closed `ALLERGEN_UNKNOWN`), diet (`veg`, `jain`, `eggetarian`, `nonveg`), closed kitchens, delivery-fee-inclusive budgets (`₹20` per kitchen), and two-step `> ₹2,000` approvals live in server transactions — never in LLM prompts or client state.
-- **Low-Ops Single-Container Deployment:** Runs as one Node.js 24 container + one PostgreSQL 16 database (no Redis, Kafka, or separate vector DB), while preserving clean interfaces to scale out later.
-- **Explicit Non-Goals:** No real payments, no real rider GPS ingestion, no cross-kitchen allergy certification, and no multi-replica process-local state sharing yet (see [Section 8](#8-scaling-roadmap)).
+- **Low-Ops Single-Container Deployment:** Runs the Node.js 24 container plus a PostgreSQL database (no Redis, Kafka or separate vector DB); the public Vercel Container Runtime uses on-demand instances and managed Neon.
+- **Explicit Non-Goals:** No real payments, no real rider GPS ingestion, no cross-kitchen allergy certification, and no global guarantee for process-local throttles or metrics across replicas yet (see [Section 8](#8-scaling-roadmap-1-replica--n-replicas)).
 
 ---
 
@@ -30,7 +30,7 @@ This document explains **how Twiggy Genie was engineered and how every runtime p
 | **Genie Agent** | Turn orchestrator (`flow.ts`), browsing/recommendations (`browse.ts`), cart/swap actions (`cart-actions.ts`), deterministic parser (`parser.ts`), prompt shield (`shield.ts`), HKDF + AES-256-GCM sealed pending state (`state.ts`), human approval gate (`approval.ts`), and bounded provider adapters | `src/genie/*.ts`, `src/shared/*.ts` |
 | **MCP Boundary** | Stateless Streamable HTTP `/mcp` with official `@modelcontextprotocol/sdk`, Zod 4 schemas, 8 tools, 3 read-only resources, 2 prompts, RFC 9728 `WWW-Authenticate` headers | `src/mcp.ts`, `src/mcp-client.ts` |
 | **Commerce & Policy** | Catalog discovery, Haversine ETA, spelling correction (`src/dish-search.ts`), versioned carts, split-kitchen deliveries, group invites, preview snapshots, idempotent checkout, 5-stage order lifecycle | `src/commerce/*.ts`, `src/policy.ts`, `src/policy-constants.ts` |
-| **Storage & Realtime** | PostgreSQL 16 (19 migrations, dual pools, canonical `FOR UPDATE` locking), `LISTEN/NOTIFY` bus (`twiggy_events`), 1s `SKIP LOCKED` order simulator, 5m advisory-locked expiry GC, bounded SSE fan-out | `src/db.ts`, `src/realtime.ts`, `migrations/001`–`019`, `src/metrics.ts` |
+| **Storage & Realtime** | PostgreSQL (18 migration files, dual pools, canonical `FOR UPDATE` locking); persistent mode: LISTEN/NOTIFY, 1s simulator, 5m GC; Vercel on-demand: transactional order catch-up on reads, request-scoped cleanup and bounded SSE snapshots | `src/db.ts`, `src/realtime.ts`, `migrations/001`–`019`, `src/metrics.ts` |
 
 ---
 
@@ -62,7 +62,7 @@ sequenceDiagram
   UI->>GW: POST /api/chat
   Genie->>MCP: place_order (decrypts sealed confirmation_id)
   MCP->>DB: Revalidate locks + atomic INSERT orders
-  DB-->>UI: LISTEN/NOTIFY -> SSE /api/orders/events
+  DB-->>UI: notification or on-demand snapshot -> SSE /api/orders/events
 ```
 
 ### 3.2 Direct Commerce Routes vs. Chat Concurrency
@@ -93,7 +93,7 @@ sequenceDiagram
 | **Chat & Sharing** | `005`, `009`, `011` | `genie_chats` (sealed pending state), `group_links` (hashed 256-bit invites, auto-revoke trigger), `group_contributions`, `user_preferences` |
 | **Meals & Hardening** | `013`, `014`, `016` | `meal_settings`, `meal_feedback`, `delivery_photos` (≤ 28 KB private), `hosted_quota` (atomic PG call caps), performance indexes |
 
-### Canonical Lock Order (Zero-Deadlock Invariant)
+### Canonical Lock Order (Deadlock Risk Reduction)
 Every mutating transaction acquires row locks strictly in this order:
 ```
 1. profiles  (sorted ascending user_id across host, guest, and all contributors)
@@ -102,7 +102,7 @@ Every mutating transaction acquires row locks strictly in this order:
 4. orders    (FOR UPDATE / FOR UPDATE SKIP LOCKED in simulator)
 + catalog rows: FOR SHARE OF r, d during quote/validation
 ```
-Read-only tools (`search_restaurants`, `get_menu`, `view_cart`, `track_order`) and SSE snapshots execute lock-free read queries so they never block writers.
+Read-only catalog/cart tools use reads without explicit row locks; in on-demand mode, order tracking and order snapshots may first advance due simulator events transactionally. Canonical locking and replay protections are tested, not proof that no possible workload can ever deadlock.
 
 ---
 
@@ -110,14 +110,14 @@ Read-only tools (`search_restaurants`, `get_menu`, `view_cart`, `track_order`) a
 
 | Resource | Bound | Purpose |
 | --- | --- | --- |
-| **Commerce PG Pool** | `PG_POOL_MAX = 8` | Transactional REST, MCP, and read queries |
-| **Chat Advisory-Lock Pool** | `GENIE_MAX_CONCURRENT_CHATS = 6` | Prevents slow LLM turns from starving commerce pool |
-| **Realtime Listener** | `1` dedicated connection | `LISTEN twiggy_events` (uses `DATABASE_DIRECT_URL` if pooled) |
-| **Connection Budget** | `>= 15` app connections | `8 + 6 + 1` plus migration/admin headroom |
-| **SSE Streams** | `3` per user per channel | `256 KB` backpressure disconnect, 15s heartbeats, immediate logout close |
+| **Commerce PG Pool** | `PG_POOL_MAX = 8` default; 4 on Vercel | Transactional REST, MCP, and read queries |
+| **Chat Advisory-Lock Pool** | `GENIE_MAX_CONCURRENT_CHATS = 6` default; 3 on Vercel | Prevents slow LLM turns from starving commerce pool |
+| **Realtime Listener** | 1 persistent connection; none on Vercel | `LISTEN twiggy_events` (uses `DATABASE_DIRECT_URL` if pooled) |
+| **Connection Budget** | 15 persistent-host app connections; 7 per Vercel process | Reserve migration/admin headroom; autoscaled instances share database limits |
+| **SSE Streams** | 3 per user per channel per process | 256 KB backpressure disconnect; 15s persistent heartbeat, 3s database snapshot checks and 30s stream deadline on Vercel; revalidate sessions |
 | **AI & Vision Quota** | `hosted_quota` table (atomic PG TX) | Global + per-user caps separated by chat vs. vision; `4 MB` magic-byte-checked uploads |
 | **Request Bodies** | `32 KB` JSON / `4 MB` vision | Auth + CSRF enforced **before** the `4 MB` parser |
-| **Background Loops** | `1s` sim / `5m` expiry GC | `SKIP LOCKED` order advancement + advisory-locked batched cleanup of expired eval/demo users, tokens, previews, `request_keys`, and 7-day `hosted_quota` |
+| **Background Loops** | 1s simulator / 5m expiry GC on persistent host; none on Vercel | `SKIP LOCKED` order advancement + advisory-locked batched cleanup of expired eval/demo users, tokens, previews, `request_keys`, and 7-day `hosted_quota` |
 
 ---
 
@@ -149,10 +149,10 @@ Read-only tools (`search_restaurants`, `get_menu`, `view_cart`, `track_order`) a
 
 ## 8. Scaling Roadmap (1 Replica → N Replicas)
 
-Twiggy Genie deliberately runs as **one replica** today (`fly.toml`, `render.yaml`, `Dockerfile`). Moving to horizontal autoscaling requires four targeted upgrades without touching the commerce/MCP contract:
+The persistent-host configs deliberately target one replica. The hosted Vercel adaptation already handles cross-instance cart snapshots and transactional order advancement without resident jobs. Moving to sustained high-volume horizontal autoscaling still requires four targeted upgrades without changing the commerce/MCP contract:
 
 1. **Shared Abuse & Session State:** Move login throttling, IP rate limits, and SSE connection counts from process memory to Redis.
-2. **External Worker & Fan-out:** Extract the 1s order simulator and 5m GC loop into a dedicated worker (or keep advisory-locked leaders), while keeping `LISTEN/NOTIFY` (or Redis Pub/Sub) for cross-replica SSE fan-out.
+2. **External Worker & Fan-out:** For sustained traffic, consider a dedicated worker or advisory-locked leaders for simulator/GC and a shared event broker; the free deployment currently uses on-demand PostgreSQL reconciliation.
 3. **Pooled PostgreSQL + Read Replicas:** Route `search_restaurants` / `get_menu` to read replicas while keeping transactional mutations on the primary via PgBouncer transaction mode (retaining `DATABASE_DIRECT_URL` for migrations, advisory locks, and `LISTEN`).
 4. **Aggregated Observability:** Scrape `GET /metrics` across replicas with `METRICS_TOKEN` into Prometheus/Grafana and ship structured JSON logs to centralized tracing.
 
@@ -164,3 +164,4 @@ Twiggy Genie deliberately runs as **one replica** today (`fly.toml`, `render.yam
 2. **Core Monolith & Guardrails:** Built PostgreSQL migrations `001`–`019`, integer-paise commerce core, stateless `/mcp`, and modular Genie/React layers verified by `scripts/check-boundaries.ts` (91 files, zero cycles).
 3. **Evaluation & Adversarial Hardening:** Built reproducible 40-intent offline/hybrid/local-Qwen evals (`scripts/eval.ts`), 6 multi-turn recovery replays, 14 supplemental checks, 18-vector red-team suite (`scripts/redteam.ts`), proxy check, and live Playwright E2E scripts.
 4. **Audit & Continuous Verification:** Fixed all 14 ponytail-audit findings and Phases 1–6 hardening checks, verified by `npm run verify` and GitHub Actions CI (`.github/workflows/ci.yml`).
+5. **Public release:** Vercel/Neon official catalog seed, bounded realtime mode, incognito group-cart reconciliation, live MCP and Playwright smoke tests. See [verified deployment](docs/VERCEL_DEPLOYMENT.md).

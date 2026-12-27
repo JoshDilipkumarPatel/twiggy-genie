@@ -1,6 +1,6 @@
 # Evaluating Genie
 
-Run `npm run eval` with Docker running and the official ZIP available. The harness creates a fresh member for each of the 40 requests on an isolated PostgreSQL database. It invokes the server-side Genie turn handler and uses a real MCP client over HTTP. Browser rendering and the HTTP chat wrapper are covered separately in `scripts/browser-check.ts`.
+Run `npm run eval` with Docker running and the official ZIP available. The harness creates a fresh member for each of the 40 requests on an isolated PostgreSQL database. It invokes the server-side Genie turn handler and uses a real MCP client over HTTP. Browser rendering and the HTTP chat wrapper are covered separately in `scripts/browser-check.ts`. The public offline deployment was additionally exercised with `scripts/remote-check.ts` and `scripts/remote-browser.ts` (see [live release evidence](VERCEL_DEPLOYMENT.md)); these are behavioral smoke tests, not a replacement for the scored 40-intent harness.
 
 The harness records tool calls, simulated approvals, latency, provider usage, and independent catalog, cart and database checks. Calls made solely for auditing are excluded from the agent total. Individual results stay in `test-results/official-eval.json`. The [aggregate report](eval-summary.json) contains no tokens, account details or raw source records.
 
