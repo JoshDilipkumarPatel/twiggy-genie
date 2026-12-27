@@ -55,7 +55,19 @@ export async function startServer(reserved?: Server) {
     for (const name of ['OAUTH_CSRF_SECRET', 'GENIE_STATE_KEY']) {
       if ((process.env[name]?.trim().length ?? 0) < 32) throw Error(name + ' must contain at least 32 characters in production')
     }
-    if (!await databaseReady(pool)) throw Error('Database not ready. Run node src/setup.ts with TWIGGY_OFFICIAL_ZIP before starting.')
+    if (!await databaseReady(pool)) {
+      const diag = await pool.query(`
+        SELECT
+          to_regclass('public.fixture_version') IS NOT NULL AS has_fixtures,
+          to_regclass('public.migrations') IS NOT NULL AS has_migrations
+      `).then(r => r.rows[0]).catch((e: { name?: string; code?: string; message?: string }) => ({
+        error_name: e?.name ?? 'UnknownError',
+        pg_code: typeof e?.code === 'string' ? e.code : undefined,
+        message: redactLogText(String(e?.message ?? '')).slice(0, 200),
+      }))
+      console.error(JSON.stringify({ event: 'database_not_ready', catalog: catalogOrigin, diag }))
+      throw Error('Database not ready. Run node src/setup.ts with TWIGGY_OFFICIAL_ZIP before starting.')
+    }
   }
   configureQuotaStore(tx)
   configureHooks({ publish: publishRealtime, subscribe: subscribeRealtime, record: recordToolCall })

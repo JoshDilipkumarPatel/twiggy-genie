@@ -1,5 +1,7 @@
 # Twiggy Genie
 
+**Live demo:** [Twiggy Genie](https://twiggy-genie-josh.vercel.app) | [MCP server](https://twiggy-genie-josh.vercel.app/mcp) | [Verified Vercel deployment and smoke tests](docs/VERCEL_DEPLOYMENT.md). Use a quick-start profile in an incognito window; this free deployment uses the offline rules planner and simulated checkout.
+
 Order simulated meals from Genie or an MCP client. Both use the same eight commerce tools, PostgreSQL cart, and checkout policy. The official catalogue covers 120 restaurants and 3,000 dishes in Bengaluru, Mumbai, Delhi, Hyderabad, Chennai and Pune. All payments, deliveries and credits are simulated.
 
 [Run locally](#run-locally) · [Test logins](#test-logins--quick-start-profiles) · [Feature status](#feature-status) · [Get a test token](#mcp-contract) · [Evaluation](#m6-evaluation-official-dataset) · [Interactive Diagrams](https://joshdilipkumarpatel.github.io/twiggy-genie/) · [System Design](SYSTEM_DESIGN.md) · [Architecture](ARCHITECTURE.md) · [AI usage log](#ai-usage-log) · [Walkthrough](docs/WALKTHROUGH.md)
