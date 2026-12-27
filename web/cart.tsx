@@ -17,6 +17,7 @@ function KitchenRequest({cart,refresh,busy,onUnauthorized}:{cart:Cart,refresh:()
       <label key={a}><input type="checkbox" checked={note.includes(a)} onChange={()=>setNote(note.includes(a)?note.filter(v=>v!==a):[...note,a])}/>{a}</label>)}
     <button className="secondary" disabled={busy||saving} onClick={async()=>{
       setSaving(true)
+      setError('')
       try{
         await api('meals/request',{version:cart.cart_version,note})
         await refresh()

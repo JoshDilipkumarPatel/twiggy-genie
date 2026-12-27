@@ -604,7 +604,8 @@ legend { font-size: 13.5px; font-weight: 600; padding: 0 6px; }
   padding: 8px 12px;
 }
 .live-conn { margin-bottom: -10px; }
-.orders-view { padding: 24px 28px; display: grid; gap: 16px; overflow: auto; align-content: start; justify-items: start; }
+.orders-view { flex: 1; min-height: 0; padding: 24px 28px; display: flex; flex-direction: column; align-items: flex-start; gap: 16px; overflow-y: auto; }
+.orders-view > * { flex-shrink: 0; }
 .orders-view .timeline, .orders-view > .spread, .orders-view > .error, .orders-view > .limits { width: 100%; max-width: 760px; }
 
 /* Interactive dish cards */

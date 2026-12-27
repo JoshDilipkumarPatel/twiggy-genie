@@ -123,6 +123,7 @@ export function Timeline({
     if (expanded) preview.current?.scrollIntoView({block:'nearest'})
   },[expanded])
   const items = order.items ?? []
+  const subtotalPaise = items.reduce((sum, i) => sum + i.quantity * i.price_paise, 0)
   const headline = items.slice(0,2).map(i=>(i.quantity>1 ? i.quantity+' × ' : '')+i.name).join(', ')
   const Rider = order.status==='DELIVERED' ? CircleCheck : order.status==='CANCELLED' ? CircleX : Bike
   const progress: Order['status'][] = order.status === 'CANCELLED'
@@ -166,8 +167,11 @@ export function Timeline({
             {items.map((i,index)=><div className="spread" key={index}>
               <span>{i.quantity} × {i.name}</span><span>{amount(i.quantity*i.price_paise)}</span>
             </div>)}
-            {order.fees_paise!=null && <div className="spread"><span>Delivery</span><span>{amount(order.fees_paise)}</span></div>}
-            <div className="spread"><strong>Order total</strong><strong>{amount(order.total_paise)}</strong></div>
+            {order.fees_paise!=null && <>
+              <div className="spread delivery-subtotal"><span>Item subtotal</span><span>{amount(subtotalPaise)}</span></div>
+              <div className="spread"><span>Delivery</span><span>{amount(order.fees_paise)}</span></div>
+            </>}
+            <div className="spread delivery-total"><strong>Order total</strong><strong>{amount(order.total_paise)}</strong></div>
           </div>}
           {!finished && <small>Original estimate · {order.eta_minutes} minutes</small>}
       <ol aria-label="Delivery progress">

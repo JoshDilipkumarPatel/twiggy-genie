@@ -106,6 +106,7 @@ function Workspace({
 
   const selectTab = useCallback((next: Tab) => {
     setError('')
+    setGroupMessage('')
     setTab(next)
     setMobileCart(false)
   }, [])
@@ -542,13 +543,15 @@ function Workspace({
           <main className="orders-view">
             {error && <div className="error spread" role="alert"><p>{error}</p><button className="link" onClick={() => setError('')}>Dismiss</button></div>}
             {groupMessage && <p role="status" className="limits">{groupMessage}</p>}
-            <button className="secondary" onClick={()=>selectTab('help')}>Delivery help &amp; ratings</button>
             <div className="spread">
               <h1>Order history</h1>
-              <small className="demo">
-                <i />
-                {connection}
-              </small>
+              <div className="orders-head-actions">
+                <small className="demo">
+                  <i />
+                  {connection}
+                </small>
+                <button className="secondary" onClick={()=>selectTab('help')}>Delivery help &amp; ratings</button>
+              </div>
             </div>
             {orders.length === 0 ? (
               <p>No orders yet. Start a chat with Genie.</p>
