@@ -1142,7 +1142,7 @@ export async function runTurn(
         // A bare meal request can create a review, never a placement. Only
         // interpret a soft question as browsing when the transcript supports it.
         if (intent?.discovery_only && /\?|\b(?:maybe|explore|thoughts|curious|considering|thinking)\b/i.test(text)
-          && !/\b(?:order|add|buy|get me|give me|bring me)\b/.test(command)) request.mode='suggest'
+          && !/\b(?:order|add|buy|get me|give me|bring me|(?:could|can|may) i (?:get|have))\b/.test(command)) request.mode='suggest'
         const sort_by = preference === 'cheaper' ? 'price' : preference === 'best rated' ? 'rating' : preference ? 'eta' : intent?.sort_by ?? 'eta'
         const search = { ...f, max_price_inr: single / 100, limit: 25, sort_by, query: request.restaurant ?? f.query } as const
         const agent = process.env.GENIE_PROVIDER === 'nvidia' ? constrainedTools(text,emit,nvidiaAction)
@@ -1155,6 +1155,8 @@ export async function runTurn(
 
         let candidates: Candidate[] = []
         let alternativeFor = ''
+        const correction = !request.restaurant ? hit.correction : undefined
+        if(correction) alternativeFor = 'I found “'+correction+'” for “'+f.query+'”. Nothing has been added.'
 
         if (request.restaurant && (f.query || f.cuisine)) {
           // When both a restaurant name and a dish/cuisine are requested, inspect that restaurant's menu directly.
@@ -1173,7 +1175,7 @@ export async function runTurn(
             }
           }
         } else {
-          const queryTokens = !request.restaurant ? tokenizeQuery(f.query) : []
+          const queryTokens = !request.restaurant ? tokenizeQuery(correction ?? f.query) : []
           candidates = hit.restaurants
             .flatMap(r => r.dishes.map(d => ({ r, d })))
             .filter(({ r, d }) => {
@@ -1195,7 +1197,7 @@ export async function runTurn(
         // Discovery can match kitchen cuisines. An explicit food query must
         // match the actual line before it can reach any planner's shortlist.
         if (f.query) {
-          const tokens=tokenizeQuery(f.query)
+          const tokens=tokenizeQuery(correction ?? f.query)
           candidates=candidates.filter(({d})=>tokens.every(token=>
             d.name.toLowerCase().includes(token) || d.cuisine.toLowerCase().includes(token)
           ))

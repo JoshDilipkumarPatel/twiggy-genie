@@ -42,6 +42,7 @@ export type BrowseRestaurant = {
   dishes: Dish[]
 }
 export type BrowseResult = {
+  correction?: string
   restaurants: BrowseRestaurant[]
   next_cursor: number | null
 }

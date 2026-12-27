@@ -1,5 +1,7 @@
 import { KitchenPilot, PassEstimate, TeamPilot } from './pilots.tsx'
 import { Evidence } from './evidence.tsx'
+import { correctedDish } from '../src/dish-search.ts'
+import { relatedDishes, type Signal } from './similarity.ts'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { ChevronRight, UsersRound, ArrowRight, Heart, Download } from 'lucide-react'
 import { api, amount, explain, RequestError, rupees, type BrowseResult, type Cart, type Order, type Profile, type UserPreferences } from './api.ts'
@@ -318,13 +320,22 @@ export function Meals(props:Props){
     const liked=likes.filter(n=>n.sentiment==='liked')
     const matches=(d:Choice)=>liked.some(n=>n.dish_id===d.kitchenId+':'+d.name)
     const past=profile.remember?delivered:[]
+    const signals:Signal[]=liked.map(n=>({name:n.dish_name,kitchen:n.dish_id.split(':')[0],weight:1.4}))
     const sizeSignals=new Map<string,string>()
     for(const order of past){
-      const portion=summary?.reviews.find(r=>r.order_id===order.order_id)?.portion
+      const review=summary?.reviews.find(r=>r.order_id===order.order_id)
+      const portion=review?.portion
+      const weight=review?.issue==='wrong'||review?.issue==='missing'||(review?.stars??3)<3?0:
+        (review?.stars??3)>=4?1.25:1
+      for(const item of order.items??[])signals.push({name:item.name,kitchen:order.restaurant_id,weight})
       if(portion&&!sizeSignals.has(order.restaurant_id))sizeSignals.set(order.restaurant_id,portion)
     }
+    const visible=menu.filter(d=>!settings.avoid.some(w=>d.name.toLowerCase().includes(w.toLowerCase()))&&!skip.includes(d.dish_id))
+    const related=relatedDishes(visible,signals,profile.remember)
     function reason(d:Choice){
       const tags=[]
+      const similar=related.get(d.dish_id)
+      if(similar)tags.push('Similar to '+similar.from)
       if(profile.remember&&settings.portions!=='regular'&&d.name.toLowerCase().includes(settings.portions))tags.push('Preferred size')
       const hint=sizeSignals.get(d.kitchenId)
       if(hint==='small'&&/large|combo/i.test(d.name))tags.push('You wanted more here')
@@ -337,32 +348,32 @@ export function Meals(props:Props){
       return tags
     }
     const seen=Array.from(new Set(menu.map(i=>i.cuisine))).sort()
-    const list=menu.filter(d=>{
-      const searchable=(d.name+' '+d.cuisine+' '+d.kitchen).toLowerCase()
-      return searchable.includes(query.trim().toLowerCase())&&!settings.avoid.some(word=>d.name.toLowerCase().includes(word.toLowerCase()))&&
-        !skip.includes(d.dish_id)&&(!filter||filter===d.cuisine)
-    })
+    const available=visible.filter(d=>!filter||filter===d.cuisine)
+    const exact=available.filter(d=>(d.name+' '+d.cuisine+' '+d.kitchen).toLowerCase().includes(query.trim().toLowerCase()))
+    const correction=exact.length?undefined:correctedDish(query,available.map(d=>d.name))
+    const list=correction?available.filter(d=>d.name.toLowerCase().includes(correction.toLowerCase())):exact
     function rank(d:Choice){
       const spicy=likes.some(n=>n.dish_id===d.kitchenId+':'+d.name&&
         ((n.sentiment==='too_spicy'&&d.spice_level==='hot')||(n.sentiment==='too_mild'&&d.spice_level==='mild')))
-      return reason(d).length+(matches(d)?2:0)+(d.rating-4)-Number(spicy)*3
+      return reason(d).length+(matches(d)?2:0)+(d.rating-4)-Number(spicy)*3+3*(related.get(d.dish_id)?.score??0)
     }
     const weights=new Map(list.map(d=>[d.dish_id,rank(d)]))
     list.sort((a,b)=>sort==='Cost'?a.total_paise-b.total_paise:sort==='Fastest'?a.eta_minutes-b.eta_minutes:
-      sort==='Try something new'?Number(past.some(o=>o.restaurant_id===a.kitchenId))-Number(past.some(o=>o.restaurant_id===b.kitchenId)):
+      sort==='Try something new'?(related.get(b.dish_id)?.score??0)-(related.get(a.dish_id)?.score??0) ||
+        Number(past.some(o=>o.restaurant_id===a.kitchenId))-Number(past.some(o=>o.restaurant_id===b.kitchenId)):
       weights.get(b.dish_id)!-weights.get(a.dish_id)! || a.eta_minutes-b.eta_minutes)
     const selected:Choice[]=[]
     for(const dish of list){
-      if(!query && (selected.some(d=>d.name===dish.name)||selected.filter(d=>d.kitchen===dish.kitchen).length>=2))continue
+      if(!query && (selected.some(d=>baseDish(d.name)===baseDish(dish.name))||selected.filter(d=>d.kitchen===dish.kitchen).length>=2))continue
       selected.push(dish)
       if(selected.length===6)break
     }
-    const surprise=ledger.length>=5&&list.length?list[Math.floor(Date.now()/86400000)%list.length]:undefined
+    const surprise=profile.remember&&ledger.length>=5&&list.length?list[Math.floor(Date.now()/86400000)%list.length]:undefined
     return <>
       {surprise&&<button className="meal-tip" onClick={()=>{setQuery(surprise.name);setFilter('')}}>Unlocked pick · {surprise.name} from {surprise.kitchen} · {amount(surprise.total_paise)}</button>}
       <div className="meal-banner"><div><small>{profile.city} · {profile.diet} · {rupees(profile.budget)} limit</small>
         <h2>Find your next favourite</h2>
-        <p>{profile.remember?'Your ratings and recent kitchens help sort these picks.':'Choose a flavour to explore today.'}</p>
+        <p>{profile.remember?'Explore dishes related to your favourites and recent deliveries.':'Choose a flavour to explore today.'}</p>
       </div><img src={artwork} alt=""/></div>
       {scheduled[0]&&<button className="meal-tip spread" onClick={()=>open('week')}>
         {days[scheduled[0].day]} · {scheduled[0].name} · {rupees(scheduled[0].cap)} <ChevronRight size={16}/></button>}
@@ -390,6 +401,7 @@ export function Meals(props:Props){
       </div>
       <div className="meal-pills">{['',...seen].map(c=><button key={c} aria-pressed={filter===c} onClick={()=>setFilter(c)}>{c||'All cuisines'}</button>)}</div>
       {skip.length>0&&<button className="link" onClick={()=>setSkip([])}>Restore dismissed dishes</button>}
+      {correction&&<p className="meal-tip" role="status">Showing matches for {correction}.</p>}
       {!selected.length&&<p>Nothing matches these filters. Try another dish or clear your search.</p>}
       <div className="meal-deck">{selected.map(d=>{
         const icon=matches(d)
@@ -402,7 +414,7 @@ export function Meals(props:Props){
           <p>{d.spice_level} · {d.diet} · {d.eta_minutes} min</p>
           <small>{d.allergens===null?'Unknown allergens':d.allergens.length?'Contains '+d.allergens.join(', '):'No listed allergens'}</small>
           <small>{reasons.slice(0,2).join(' · ')||'Eligible near your address'}</small>
-          {restaurant.length>0&&<small>{restaurant.length} past deliveries this month</small>}
+          {profile.remember&&restaurant.length>0&&<small>{restaurant.length} past deliveries this month</small>}
           <div className="meal-row"><b>{amount(d.total_paise)} delivered alone</b>
           {profile.remember&&props.prefs&&<button aria-label={'Favourite '+d.name} aria-pressed={icon} disabled={working} onClick={()=>{
             const id=d.kitchenId+':'+d.name

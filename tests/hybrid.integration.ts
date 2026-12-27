@@ -5,6 +5,22 @@ import { officialCities } from '../src/data/official.ts'
 
 const {account}=await setupChatTest(4389)
 
+test('spelling suggestions preserve quantity and require selection before review and checkout',async()=>{
+  const a=await account({budget:1500})
+  try{
+    const s=await a.turn({text:'order 2 masla dossa under 900'})
+    assert.match(s.messages.at(-1).text,/Masala Dosa/)
+    assert.ok(!s.pending)
+    await a.turn({text:'yes'})
+    assert.equal((await (await a.request('cart')).json()).items.length,0)
+    const review=await a.turn({text:'add option 1'})
+    assert.match(review.pending.cart.items[0].name,/Masala Dosa/)
+    assert.equal(review.pending.cart.items[0].quantity,2)
+    assert.equal(review.pending.cart.max_total,900)
+    assert.deepEqual(await a.orders(),[])
+  }finally{await a.close()}
+})
+
 test('hybrid blocks model substitutions, per-dish cap claims and invented branches before any write',async t=>{
   const prev={...process.env}
   t.after(()=>{process.env=prev})

@@ -1,4 +1,5 @@
 import type { PoolClient } from 'pg'
+import { correctedDish } from '../dish-search.ts'
 import { city } from '../accounts.ts'
 import type { Restaurant } from '../data/schema.ts'
 import { Fault } from '../errors.ts'
@@ -282,22 +283,28 @@ export async function discover(
       dishMatch: boolean
     }
   >()
-  const tokens = tokenizeQuery(input.query)
+  let tokens = tokenizeQuery(input.query)
   const cuisine = input.cuisine?.toLowerCase().replace(/[_-]+/g, ' ')
   const wantedSpice = resolveSpice(input)
 
-  for (const row of rows) {
-    if (target && row.price_paise > maxDishPaise) continue
-    if (input.min_rating && row.restaurant_rating < input.min_rating) continue
-    if (wantedSpice && row.spice_level !== wantedSpice) continue
-    if (
-      cuisine &&
-      !row.cuisine.toLowerCase().replace(/[_-]+/g, ' ').includes(cuisine) &&
-      !row.cuisines.some(c => c.toLowerCase().replace(/[_-]+/g, ' ').includes(cuisine))
-    ) {
-      continue
-    }
-    if (input.dish_name && !matchesExactDishName(row.name, input.dish_name)) continue
+  const filtered=rows.filter(row=>
+    (!target || row.price_paise<=maxDishPaise) &&
+    (!input.min_rating || row.restaurant_rating>=input.min_rating) &&
+    (!wantedSpice || row.spice_level===wantedSpice) &&
+    (!cuisine || [row.cuisine,...row.cuisines].some(c=>c.toLowerCase().replace(/[_-]+/g,' ').includes(cuisine))) &&
+    (!input.dish_name || matchesExactDishName(row.name,input.dish_name)))
+
+  // Fuzzy search is discovery only. Keep exact dish IDs, diagnostics and
+  // kitchen-scoped menu reads (including automated swaps) deterministic.
+  let correction:string|undefined
+  if(input.query && !target && !restaurantId && !input.dish_name &&
+    !rows.some(row=>tokenMatchKind(row,tokens,true))){
+    const eligible=filtered.filter(row=>!inspect(profile,limits,row).issues.length)
+    correction=correctedDish(input.query,eligible.map(row=>row.name))
+    if(correction) tokens=tokenizeQuery(correction)
+  }
+  for (const row of filtered) {
+    if (correction && !row.name.toLowerCase().includes(correction.toLowerCase())) continue
     const matchKind = tokenMatchKind(row, tokens, !restaurantId)
     if (!matchKind) continue
     const { dish, issues, distance } = inspect(profile, limits, row)
@@ -356,6 +363,7 @@ export async function discover(
       a.restaurant_id.localeCompare(b.restaurant_id)
   )
   return {
+    ...(correction && {correction}),
     ...(target && { diagnosis: diagnose(rows, profile, limits, input, target, cap) }),
     restaurants: hits.slice(cursor, end).map(({ dishMatch: _m, ...rest }) => rest),
     next_cursor: end < hits.length ? end : null,

@@ -79,6 +79,22 @@ async function connect(changes:Record<string,unknown>={}) {
  return {client,call,reject,close}
 }
 
+test('MCP suggests a spelling only for eligible food and never changes an exact dish filter',async()=>{
+ const a=await connect({city:'Mumbai',diet:'nonveg',allergens:[],budget:800})
+ try{
+  const hit=await a.call('search_restaurants',{query:'chiken biriyani'})
+  assert.equal(hit.correction,'Chicken Biryani')
+  assert.ok(hit.restaurants.length)
+  assert.ok(hit.restaurants.every(r=>r.dishes.every(d=>d.name.includes('Chicken Biryani'))))
+  for(const filter of [{diet:'veg'},{max_price:30},{max_eta_minutes:1},{dish_name:'chiken biriyani'}]){
+    const empty=await a.call('search_restaurants',{query:'chiken biriyani',...filter})
+    assert.deepEqual(empty.restaurants,[])
+    assert.equal(empty.correction,undefined)
+  }
+  assert.equal((await a.call('view_cart')).items.length,0)
+ }finally{await a.close()}
+})
+
 test('MCP search explains empty results without exposing unaffordable or unsafe options', async () => {
  const a = await connect({ city:'Bengaluru', diet:'veg', allergens:['peanut'], budget:500 })
  try {

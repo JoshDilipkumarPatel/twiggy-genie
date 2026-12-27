@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { nvidiaAction, NVIDIA_MODEL } from '../src/genie/nvidia.ts'
 import type { Action } from '../src/genie/local-tools.ts'
+import { resetHostedQuota } from '../src/genie/quota.ts'
 
 test('NVIDIA requests use a fixed endpoint, validated action values and a call cap',async t=>{
   const before={...process.env}
@@ -27,4 +28,24 @@ test('NVIDIA requests use a fixed endpoint, validated action values and a call c
   await assert.rejects(decide)
   await assert.rejects(decide)
   assert.equal(count,3)
+})
+
+test('NVIDIA retries throttled inference within quota and returns only a validated choice',async t=>{
+  const before={...process.env}
+  resetHostedQuota()
+  t.after(()=>{process.env=before;resetHostedQuota()})
+  Object.assign(process.env,{GENIE_MAX_HOSTED_CALLS:'2',NVIDIA_API_KEY:'mock-only'})
+  let attempts=0
+  const events:object[]=[]
+  const choice:Action={name:'search_restaurants',args:{sort_by:'price'}}
+  t.mock.method(globalThis,'fetch',async ()=>{
+    if(++attempts===1)return new Response('',{status:429,headers:{'retry-after':'0'}})
+    const fn={name:choice.name,arguments:JSON.stringify(choice.args)}
+    return Response.json({choices:[{message:{tool_calls:[{function:fn}]}}]})
+  })
+  const invoke=()=>nvidiaAction('cheapest',[choice],e=>events.push(e))
+  assert.equal(await invoke(),choice)
+  assert.deepEqual(events[0],{type:'model_retry',status:429})
+  await assert.rejects(invoke)
+  assert.equal(attempts,2)
 })

@@ -54,6 +54,12 @@ No shared hardcoded password is needed — every tester gets an isolated user ac
 | **Bonus** | Time-of-day & weather suggestions | Complete | IST meal-slot + city weather context service with deterministic fallback (`GET /api/context`, `src/genie/context.ts`). |
 | **Product** | Browse, For you, Lunch Club, Meal Planner, My Food, Order Help, Inspector | Complete | Full visual kitchen browser, multi-kitchen Lunch Club basket optimizer, weekly plans, monthly CSV statements, delivery photos/feedback, expandable Order History receipts, Safety & MCP Inspector (`meal-check.ts`, `delivery-check.ts`). |
 
+## Finding a meal
+
+- In Bengaluru, search for `masla dossa` in **Browse** or **For you**. In Mumbai, try `chiken biriyani` with a non-vegetarian profile. A correction appears only when an eligible match exists. Ask Genie to order two, select one of the corrected dishes and review the total before approving. A bare “yes” cannot select a correction.
+- MCP clients can show the optional `correction` returned by `search_restaurants` with a free-text `query`. Ask the user to pick a result before calling `add_to_cart`. Exact `dish_name` filters, branch numbers, diet and allergy rules keep their original meaning.
+- With **Remember my favourites** enabled, favourite a dish or complete a delivery, then visit **For you**. “Similar to…” explains related dishes. **Try something new** puts related alternatives first. The browser compares local feature vectors for dish names, food families, cuisines, spice and diet. No order history goes to an embedding provider. Turning memory off disables this ranking. The menu, filters, and dismissed dishes still control what can appear.
+
 ## MCP contract
 
 Send the following JSON to `POST /api/eval/token` on the web origin. Each request creates a fresh isolated user and returns `{"token":"..."}`. The bearer lasts one hour and grants MCP access only. Use one token for the whole conversation. Replace the local origin with the deployed HTTPS origin for remote tests.

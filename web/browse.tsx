@@ -309,6 +309,9 @@ export function Browse({
           ))}
         </div>
       )}
+      {data?.correction && !loading && <p className="meal-tip" role="status">
+        Showing matches for <strong>{data.correction}</strong>. Choose a dish to add it.
+      </p>}
       {data && !data.restaurants.length && (
         <div className="browse-empty">
           <strong>No open dishes match those filters.</strong>

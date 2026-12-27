@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import { setTimeout as wait } from 'node:timers/promises'
 import { Fault } from '../errors.ts'
 import { recordLlmUsage } from '../metrics.ts'
 import { boundedJson, type Emit } from './planner.ts'
@@ -102,27 +103,48 @@ export async function nvidiaList(text:string,emit:Emit) {
   return parsed.data.items
 }
 
+let lastEvalCall=0
+
+async function requestInference(body:string,key:string,emit:Emit) {
+  // Only retry the stateless model request, never a cart edit or checkout.
+  // Pace the benchmark separately from interactive requests.
+  for(let attempt=0; ; attempt++){
+    if(process.env.NODE_ENV==='test' && process.env.TWIGGY_PACE_NVIDIA==='1'){
+      const delay=lastEvalCall+1800-Date.now()
+      if(delay>0) await wait(delay)
+      lastEvalCall=Date.now()
+    }
+    consumeHostedQuota()
+    const response=await fetch(endpoint,{
+      method:'POST',redirect:'error',signal:AbortSignal.timeout(15000),
+      headers:{'Content-Type':'application/json', Authorization:'Bearer '+key},body,
+    })
+    if(response.status!==429 || attempt>=2)return response
+    const after=response.headers.get('retry-after')
+    const delay=after===null?2000*(attempt+1):/^\d+$/.test(after)?Number(after)*1000:Date.parse(after)-Date.now()
+    if(!Number.isFinite(delay)||delay>10000)return response
+    await response.body?.cancel()
+    emit({type:'model_retry',status:429})
+    await wait(Math.max(delay,250))
+  }
+}
+
 async function invoke(prompt:string, tools:unknown[], emit:Emit, system:string, tokens=160, force?:string) {
   const key = process.env.NVIDIA_API_KEY
   if (!key) throw new Fault('PROVIDER_ERROR')
-  consumeHostedQuota()
   const started = performance.now()
   let status:number|undefined
   let succeeded=false
   let usage: {prompt_tokens:number,completion_tokens:number} | undefined
   try {
-    const response = await fetch(endpoint,{
-      method:'POST',redirect:'error',signal:AbortSignal.timeout(15000),
-      headers:{'Content-Type':'application/json', Authorization:'Bearer '+key},
-      body:JSON.stringify({
+    const response = await requestInference(JSON.stringify({
         model:NVIDIA_MODEL,temperature:0,max_tokens:tokens,chat_template_kwargs:{enable_thinking:false},
         ...(force ? {tool_choice:{type:'function',function:{name:force}}} : {}),
         messages:[
           {role:'system',content:system},
           {role:'user',content:prompt},
         ],tools,
-      }),
-    })
+      }),key,emit)
     status=response.status
     const data=responseSchema.parse(await boundedJson(response))
     usage=data.usage

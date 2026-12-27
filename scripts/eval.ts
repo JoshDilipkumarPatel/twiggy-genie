@@ -18,6 +18,7 @@ if (modeFlags.length > 1) {
 }
 if (modeFlags.length === 1 && !modeFlags[0].startsWith('--local-')) {
   process.env.GENIE_MAX_HOSTED_CALLS ??= '500'
+  process.env.TWIGGY_PACE_NVIDIA = '1'
   process.env.GENIE_FALLBACK_OFFLINE ??= '0'
   if (!process.env.NVIDIA_API_KEY && existsSync('.env')) {
     // Never import database URLs or unrelated deployment settings into test runs.
@@ -173,6 +174,7 @@ type EvalRecord = {
   reranked: boolean
   model_actions: string[]
   fallback_previews: number
+  rate_limit_retries: number
   heuristic_pass: boolean
   semantic_pass: boolean
   catalog_infeasible: boolean
@@ -393,6 +395,7 @@ try {
         reranked: usageEvents.some(u => u.reranked === true),
         model_actions: events.filter(e => e.type === 'model_action').map(e => e.name),
         fallback_previews: events.filter(e => e.type === 'model_fallback').length,
+        rate_limit_retries: events.filter(e=>e.type==='model_retry').length,
         heuristic_pass: heuristicPass,
         semantic_pass: semanticPass,
         catalog_infeasible: !feasibility.feasible,
@@ -827,6 +830,7 @@ try {
     model_actions: Object.fromEntries([...new Set(outcome.flatMap(x => x.model_actions))].map(name =>
       [name, outcome.flatMap(x => x.model_actions).filter(n => n === name).length])),
     fallback_previews: outcome.reduce((n,x) => n + x.fallback_previews, 0),
+    rate_limit_retries: outcome.reduce((n,x)=>n+x.rate_limit_retries,0),
     requests_reordered: outcome.filter(x => x.reranked).length,
     catalog_infeasible_count: outcome.length - feasibleCases.length,
     multi_turn_recovery: {

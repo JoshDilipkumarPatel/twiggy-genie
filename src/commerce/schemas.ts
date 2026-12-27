@@ -117,7 +117,8 @@ const diagnosis = z.strictObject({
 })
 export type Diagnosis = z.infer<typeof diagnosis>
 export const outputs = {
-  search_restaurants: z.strictObject({ restaurants: z.array(restaurant), next_cursor, diagnosis: diagnosis.optional() }),
+  search_restaurants: z.strictObject({ restaurants: z.array(restaurant), next_cursor, diagnosis: diagnosis.optional(),
+    correction:text.optional().describe('Suggested spelling only. Ask the user to select a dish before adding it.') }),
   get_menu: z.strictObject({ restaurant_id: text, name: text, dishes: z.array(dish), next_cursor }),
   add_to_cart: cart,
   view_cart: cart,
