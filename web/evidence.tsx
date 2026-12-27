@@ -1,18 +1,23 @@
-import {useState} from 'react'
+import {useRef, useState} from 'react'
 import {api,explain} from './api.ts'
 
 export function Evidence({orderId,attached}:{orderId:string,attached:boolean}){
   const [thumb,setThumb]=useState('')
-  const [exists,setExists]=useState(attached)
+  // Metadata may arrive after the delivery card mounts. Local writes take
+  // precedence until navigation reloads the authoritative summary.
+  const [saved,setExists]=useState<boolean>()
+  const exists=saved??attached
   const [busy,setBusy]=useState(false)
   const [status,setStatus]=useState('')
+  const reqSeq=useRef(0)
   const url='meals/photo/'+orderId
   async function upload(file:File){
+    const seq=++reqSeq.current
     setBusy(true)
     setStatus('')
     try{
       if(!['image/jpeg','image/png','image/webp'].includes(file.type)||file.size>5000000){
-        setStatus('Choose a JPEG, PNG or WebP up to 5 MB.')
+        if(seq===reqSeq.current)setStatus('Choose a JPEG, PNG or WebP up to 5 MB.')
         return
       }
       const image=await createImageBitmap(file)
@@ -23,13 +28,15 @@ export function Evidence({orderId,attached}:{orderId:string,attached:boolean}){
       canvas.getContext('2d')!.drawImage(image,0,0,canvas.width,canvas.height)
       image.close()
       const photo=canvas.toDataURL('image/jpeg',0.53)
-      if(photo.length>28000){setStatus('Choose a simpler photo.');return}
+      if(photo.length>28000){if(seq===reqSeq.current)setStatus('Choose a simpler photo.');return}
       await api(url,{photo})
-      setThumb(photo)
-      setExists(true)
-      setStatus('Photo attached to this delivery.')
-    }catch(e){setStatus(explain(e))}
-    finally{setBusy(false)}
+      if(seq===reqSeq.current){
+        setThumb(photo)
+        setExists(true)
+        setStatus('Photo attached to this delivery.')
+      }
+    }catch(e){if(seq===reqSeq.current)setStatus(explain(e))}
+    finally{if(seq===reqSeq.current)setBusy(false)}
   }
   return <details><summary>Delivery photo</summary>
     <small>Optional private thumbnail. Show the food only. Remove it here anytime.</small>
@@ -40,12 +47,24 @@ export function Evidence({orderId,attached}:{orderId:string,attached:boolean}){
     }}/>
     {exists&&<div className="meal-row">
       {thumb?<img src={thumb} alt="Delivery attachment"/>:<button className="link" disabled={busy} onClick={async()=>{
-        try{setThumb((await api<{photo:string}>(url)).photo)}catch(e){setStatus(explain(e))}
+        const seq=++reqSeq.current
+        setBusy(true)
+        setStatus('')
+        try{
+          const data=await api<{photo:string}>(url)
+          if(seq===reqSeq.current)setThumb(data.photo)
+        }catch(e){if(seq===reqSeq.current)setStatus(explain(e))}
+        finally{if(seq===reqSeq.current)setBusy(false)}
       }}>View photo</button>}
       <button className="link" disabled={busy} onClick={async()=>{
+        const seq=++reqSeq.current
         setBusy(true)
-        try{await api(url,{photo:null});setExists(false);setThumb('');setStatus('Photo removed.')}
-        catch(e){setStatus(explain(e))}finally{setBusy(false)}
+        setStatus('')
+        try{
+          await api(url,{photo:null})
+          if(seq===reqSeq.current){setExists(false);setThumb('');setStatus('Photo removed.')}
+        }catch(e){if(seq===reqSeq.current)setStatus(explain(e))}
+        finally{if(seq===reqSeq.current)setBusy(false)}
       }}>Remove photo</button>
     </div>}
     {status&&<small role="status">{status}</small>}

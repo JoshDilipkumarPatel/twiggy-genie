@@ -81,8 +81,16 @@
 ## Spoken lists and combined checkout
 
 - Verified that an utterance split over two recognition results creates three distinct dish lines, two delivery estimates and one combined quote. A live NVIDIA run used the extraction tool. A separate HTTPS demo tested the offline path. Both Chrome runs simulated recognition and playback.
-- Verified that excluded items leave the original cart unchanged. “Add the rest” checks eligibility again and requires a new review.
+- Discovery leaves the cart unchanged. For an explicit list order, Genie may add a safe subset for review, explains each skipped item and still requires approval. “Add the rest” checks eligibility again.
 - A parallel integration run hit database connection timeouts. Running the test files sequentially resolved them without changing the checks.
 
+## Submission audit on 27 December 2026
+
+- Tightened approval handling for cancellation, first approval and high-value approval. Expired checkout retries must use order tracking. Invalid tool arguments now fail before cart locks.
+- Applied contributor restrictions to discovery. Preserved request limits on list follow-ups. Restricted the free-form model loop to four read-only tools and applied the same evaluation criteria across providers.
+- The latest local run passed TypeScript, the production build, 35 unit tests and three official catalogue checks. The latter include all 40 prompt parses, 3,000 dishes and an official SDK client using loopback HTTP and read-side database doubles.
+- Docker Desktop denied this session access to the engine. The database integration, browser, adversarial and 40-intent results above describe earlier runs. Run `npm run verify` with Docker access and check the deployed service before submitting.
+
 ## AI Assistance Disclosure
-AI coding assistants were used during architecture drafting, implementation, code review, and automated test generation. All architectural decisions, safety invariants, catalog audits, and final verification outputs were reviewed and verified by running local typecheck, build, unit/official integration tests, proxy checks, 40-intent evaluation, and Playwright browser tests directly against PostgreSQL.
+
+AI coding assistants helped draft the architecture, implement features, review code, write documentation and generate tests. The dated verification notes distinguish recorded benchmarks from checks on the current changes.

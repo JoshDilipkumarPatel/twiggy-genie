@@ -7,8 +7,8 @@ import { pool, tx } from '../db.ts'
 import { Fault } from '../errors.ts'
 import { adjustSseCount } from '../metrics.ts'
 import { publishRealtime, subscribeRealtime } from '../realtime.ts'
-import { digest, editCart, expectVersion, lockCart, quote, quoteReadOnly, readContext, requireEligible } from './cart.ts'
-import { discover, narrow, type Profile } from './catalog.ts'
+import { digest, editCart, effectiveLimits, expectVersion, lockCart, quote, quoteReadOnly, readContext, requireEligible } from './cart.ts'
+import { discover, type Profile } from './catalog.ts'
 import { outputs } from './schemas.ts'
 import { DELIVERY_FEE_PAISE } from '../policy-constants.ts'
 import { limit } from '../web-auth.ts'
@@ -311,6 +311,19 @@ export function groups() {
         'SELECT * FROM profiles WHERE user_id = ANY($1::uuid[]) ORDER BY user_id FOR UPDATE', [lockIds]
       )
       const member = rows.find(p => p.user_id === guest)
+      // Re-verify contributor set after acquiring the owner lock before entering lockCart
+      // so we never lock a newly added contributor out of UUID order (avoids 40P01 deadlocks).
+      const { rows: verifiedContribs } = await db.query<{ contributor_id: string }>(
+        `SELECT DISTINCT contributor_id
+           FROM group_contributions
+          WHERE owner_id = $1 AND contributor_id <> $1
+          ORDER BY contributor_id`,
+        [link.owner_id]
+      )
+      if (verifiedContribs.length !== existingContribs.length ||
+          verifiedContribs.some((r, i) => r.contributor_id !== existingContribs[i].contributor_id)) {
+        throw new Fault('CART_CHANGED', 409)
+      }
       const ctx = await lockCart(db, link.owner_id)
       const { rows: [group] } = await db.query(
         `SELECT restaurant_id FROM group_links WHERE token_hash=$1
@@ -318,21 +331,21 @@ export function groups() {
         [hash, link.owner_id, ctx.profile.policy_version]
       )
       if (!group || !member || ctx.profile.city !== member.city) throw inactive()
-      // Union exclusions and take the stricter diet and total budget. Persist
-      // these limits only with a successful addition, never on link open.
-      const policy = { diet: member.diet, exclude_allergens: member.allergens, max_total: member.budget_paise / 100 }
-      const state = { ...ctx.state, ...narrow(ctx.state, policy, policy.max_total) }
+      // Enforce the guest's diet, allergens, and budget via live contributors instead of
+      // persisting private guest limits onto the host's carts row.
+      if (!ctx.contributors.some(p => p.user_id === member.user_id)) {
+        ctx.contributors = [...ctx.contributors, member]
+      }
       const isAdd = 'dish_id' in input
       const cart = isAdd
         ? await editCart(ctx, {
-            ...policy,
             allow_split: true,
             operation: 'add',
             dish_id: input.dish_id as string,
             quantity: 1,
             expected_cart_version: (input as z.infer<typeof addition>).cart_version,
           })
-        : await quote({ ...ctx, state })
+        : await quote(ctx)
       if (!cart.restaurant_id) throw inactive()
       if (!cart.eligible) throw new Fault('GROUP_LIMITS', 409)
       if (isAdd) {
@@ -360,7 +373,7 @@ export function groups() {
         arr.push(r.contributor_label)
         labelByDish.set(r.dish_id, arr)
       }
-      const results = outputs.search_restaurants.parse(await discover(db, ctx.profile, state, { limit: 25 }, undefined, true))
+      const results = outputs.search_restaurants.parse(await discover(db, ctx.profile, effectiveLimits(ctx.state, ctx.contributors), { limit: 25 }, undefined, true))
       const existing = new Set(cart.deliveries?.map(d => d.restaurant_id) ?? [cart.restaurant_id])
       const choices = results.restaurants.flatMap(r => {
         const fee = existing.has(r.restaurant_id) ? 0 : DELIVERY_FEE_PAISE

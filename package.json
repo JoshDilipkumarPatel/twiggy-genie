@@ -12,6 +12,9 @@
     "setup:test": "node src/setup.ts --test",
     "typecheck": "tsc --noEmit",
     "test": "node scripts/test.ts",
+    "test:unit": "node scripts/test.ts --unit",
+    "test:catalog": "node --test tests/contract.catalog.ts",
+    "verify": "node scripts/verify.ts",
     "start": "node src/server.ts",
     "demo:public": "node scripts/demo-public.ts",
     "build": "vite build",
@@ -19,6 +22,7 @@
     "eval:local": "node scripts/eval.ts --local-ranker",
     "eval:nvidia": "node scripts/eval.ts --nvidia",
     "eval:nvidia-chat": "node scripts/eval.ts --nvidia-chat",
+    "eval:hybrid": "node scripts/eval.ts --hybrid",
     "eval:tools": "node scripts/eval.ts --local-tools",
     "redteam": "node scripts/redteam.ts",
     "test:official": "node scripts/test-official.ts"

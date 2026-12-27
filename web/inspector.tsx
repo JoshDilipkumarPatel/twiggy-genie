@@ -1,9 +1,10 @@
 import { useEffect, useState } from 'react'
 import { Copy, RefreshCw, ShieldCheck } from 'lucide-react'
 import { Modal } from './account.tsx'
-import { api, explain, label } from './api.ts'
+import { api, explain, label, RequestError } from './api.ts'
 
 type ObservabilitySnapshot = {
+  planner:string
   realtime_mode: 'pg_listen_notify' | 'local_fallback'
   sse_connections: { orders: number; group: number }
   tools: Array<{ name: string; calls: number; errors: number; p50_ms: number; p95_ms: number }>
@@ -31,7 +32,7 @@ type ObservabilitySnapshot = {
   oauth_discovery_url: string
 }
 
-export function Inspector({ close }: { close: () => void }) {
+export function Inspector({ close, onUnauthorized }: { close: () => void; onUnauthorized?: () => void }) {
   const [data, setData] = useState<ObservabilitySnapshot | null>(null)
   const [loading, setLoading] = useState(true)
   const [notice, setNotice] = useState('')
@@ -43,7 +44,8 @@ export function Inspector({ close }: { close: () => void }) {
     try {
       setData(await api<ObservabilitySnapshot>('observability'))
     } catch (cause) {
-      setError(explain(cause))
+      if (cause instanceof RequestError && cause.code === 'UNAUTHORIZED') onUnauthorized?.()
+      else setError(explain(cause))
     } finally {
       setLoading(false)
     }
@@ -66,7 +68,7 @@ export function Inspector({ close }: { close: () => void }) {
     <Modal title="Safety & MCP Inspector" close={close}>
       <div className="stack inspector-body">
         <div className="spread">
-          <small>Live runtime telemetry scoped to your session.</small>
+          <small>Server totals and your recent activity</small>
           <button type="button" className="mini-btn ghost" disabled={loading} onClick={() => void load()}>
             <RefreshCw size={13} /> Refresh
           </button>
@@ -74,6 +76,7 @@ export function Inspector({ close }: { close: () => void }) {
         {error && <p className="error" role="alert">{error}</p>}
         {data && (
           <>
+            <strong>Ordering mode · {data.planner}</strong>
             <div className="inspector-grid">
               <div className="inspector-stat">
                 <small>Realtime bus</small>

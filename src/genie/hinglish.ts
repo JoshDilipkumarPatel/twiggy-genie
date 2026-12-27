@@ -13,7 +13,7 @@ export function commandFor(text:string) {
   if (/^(?:where are my orders|track (?:my )?(?:orders|deliveries)|where is my food)$/.test(text)) return 'track order'
   const qty = /^(?:haan,? (?:lekin|par) )?(?:isko )?(ek|do|teen|chaar|paanch|chheh|che|saat|aath|nau|das|\d+) kar do$/.exec(text)
   if (qty) return 'make it ' + (quantities[qty[1]] ?? qty[1])
-  const option = /^option ([123]) (?:add karo|le lo|kar do)$/.exec(text)
+  const option = /^option ([1-6]) (?:add karo|le lo|kar do)$/.exec(text)
   if (option) return 'add option ' + option[1]
   const removeHindi = /^(?:please )?(.+?) (?:hata do|nikal do)$/.exec(text)
   if (removeHindi) return 'remove ' + removeHindi[1]

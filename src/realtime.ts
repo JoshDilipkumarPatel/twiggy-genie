@@ -61,8 +61,9 @@ export async function startRealtimeListener(): Promise<{ stop: () => Promise<voi
 
   const connect = async () => {
     if (stopped) return
+    let next: pg.Client | undefined
     try {
-      const next = new pg.Client(getDatabaseConfig())
+      next = new pg.Client(getDatabaseConfig())
       next.on('notification', msg => {
         if (msg.channel !== CHANNEL || !msg.payload) return
         try {
@@ -75,13 +76,14 @@ export async function startRealtimeListener(): Promise<{ stop: () => Promise<voi
           // Ignore malformed notification payload.
         }
       })
+      const created = next
       next.on('error', () => {
-        if (client === next) client = undefined
-        void next.end().catch(() => {})
+        if (client === created) client = undefined
+        void created.end().catch(() => {})
         scheduleReconnect()
       })
       next.on('end', () => {
-        if (client === next) client = undefined
+        if (client === created) client = undefined
         if (!stopped) scheduleReconnect()
       })
       await next.connect()
@@ -89,10 +91,15 @@ export async function startRealtimeListener(): Promise<{ stop: () => Promise<voi
         await next.end().catch(() => {})
         return
       }
-      client = next
       await next.query(`LISTEN ${CHANNEL}`)
+      if (stopped) {
+        await next.end().catch(() => {})
+        return
+      }
+      client = next
       setRealtimeMode('pg_listen_notify')
     } catch {
+      void next?.end().catch(() => {})
       scheduleReconnect()
     }
   }

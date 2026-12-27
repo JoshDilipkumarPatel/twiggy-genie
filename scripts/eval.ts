@@ -4,24 +4,34 @@ import { assessHandling } from './handling.ts'
 import { NVIDIA_MODEL } from '../src/genie/nvidia.ts'
 import { closeRanker, rankerName } from '../src/genie/local-ranker.ts'
 import { spawnSync } from 'node:child_process'
-import { writeFileSync, mkdirSync, existsSync } from 'node:fs'
+import { writeFileSync, mkdirSync, existsSync, readFileSync } from 'node:fs'
+import { parseEnv } from 'node:util'
 import type { Cart } from '../src/commerce/schemas.ts'
 import { DELIVERY_FEE_PAISE, HIGH_VALUE_THRESHOLD_PAISE } from '../src/policy-constants.ts'
 
 process.env.NODE_ENV = 'test'
 process.env.TWIGGY_DATASET = 'official'
-process.env.PORT = '4336'
-if (process.argv.includes('--nvidia-chat')) {
-  if (!process.env.NVIDIA_API_KEY && existsSync('.env')) {
-    try { process.loadEnvFile('.env') } catch { /* ignore */ }
-  }
-  process.env.GENIE_PROVIDER = 'nvidia-chat'
+process.env.PORT = process.env.TWIGGY_EVAL_PORT ?? '4336'
+const modeFlags = ['--nvidia-chat', '--nvidia', '--hybrid', '--local-tools', '--local-ranker'].filter(flag => process.argv.includes(flag))
+if (modeFlags.length > 1) {
+  throw new Error('Choose only one mode flag: ' + modeFlags.join(', '))
+}
+if (modeFlags.length === 1 && !modeFlags[0].startsWith('--local-')) {
   process.env.GENIE_MAX_HOSTED_CALLS ??= '500'
   process.env.GENIE_FALLBACK_OFFLINE ??= '0'
-  process.env.TWIGGY_EVAL_OUTPUT ??= 'test-results/nvidia-chat-eval.json'
-} else if (process.argv.includes('--nvidia')) {
-  process.env.GENIE_PROVIDER = 'nvidia'
-  process.env.TWIGGY_EVAL_OUTPUT ??= 'test-results/nvidia-eval.json'
+  if (!process.env.NVIDIA_API_KEY && existsSync('.env')) {
+    // Never import database URLs or unrelated deployment settings into test runs.
+    const key = parseEnv(readFileSync('.env','utf8')).NVIDIA_API_KEY
+    if (key) process.env.NVIDIA_API_KEY = key
+  }
+  if (!process.env.NVIDIA_API_KEY) throw Error('Hosted evaluation requires NVIDIA_API_KEY. Use npm run eval for the offline baseline.')
+  const flag = modeFlags[0]
+  if (flag === '--nvidia-chat') {
+    console.log('Note: --nvidia-chat routes through the nvidia-hybrid safety boundary.')
+  }
+  process.env.GENIE_PROVIDER = flag === '--nvidia' ? 'nvidia' : 'nvidia-hybrid'
+  const label = flag === '--nvidia-chat' ? 'nvidia-chat' : process.env.GENIE_PROVIDER
+  process.env.TWIGGY_EVAL_OUTPUT ??= 'test-results/' + label + '-eval.json'
 }
 if (process.argv.includes('--local-tools')) {
   process.env.GENIE_PROVIDER = 'local-tools'
@@ -32,6 +42,10 @@ if (process.argv.includes('--local-ranker')) {
   process.env.TWIGGY_EVAL_OUTPUT ??= 'test-results/local-ranker-eval.json'
 }
 process.env.GENIE_PROVIDER ??= 'offline'
+if (process.env.GENIE_PROVIDER !== 'offline') {
+  const label = process.env.GENIE_PROVIDER.replace(/[^a-z0-9-]/gi, '_')
+  process.env.TWIGGY_EVAL_OUTPUT ??= 'test-results/' + label + '-eval.json'
+}
 
 const setup = spawnSync(process.execPath, ['src/setup.ts', '--test'], { env: process.env, stdio: 'inherit', windowsHide: true })
 if (setup.status !== 0) process.exit(setup.status ?? 1)
@@ -774,8 +788,8 @@ try {
   const providerLabel =
     process.env.GENIE_PROVIDER === 'offline'
       ? 'offline rules-v1 (no model inference)'
-      : process.env.GENIE_PROVIDER === 'nvidia-chat'
-        ? `nvidia-chat (${process.env.GENIE_MODEL ?? NVIDIA_MODEL} streaming)`
+      : process.env.GENIE_PROVIDER === 'nvidia-hybrid'
+        ? 'hybrid interpretation and ranking + ' + NVIDIA_MODEL
         : process.env.GENIE_PROVIDER === 'nvidia'
           ? 'constrained tool loop + ' + NVIDIA_MODEL
           : process.env.GENIE_PROVIDER === 'local-tools'
@@ -839,7 +853,7 @@ try {
     violations_by_type: violationsByType,
     by_category: byCategory,
     total_tools: toolCounts.reduce((n, x) => n + x, 0),
-    avg_tools: Number((toolCounts.reduce((n, x) => n + x, 0) / outcome.length).toFixed(2)),
+    avg_tools: Number((toolCounts.reduce((n, x) => n + x, 0) / outcome.length).toFixed(3)),
     p50_tools: percentile(toolCounts, 0.5),
     p95_tools: percentile(toolCounts, 0.95),
     tools_by_name: toolsByName,
@@ -869,6 +883,10 @@ try {
   const outPath = process.env.TWIGGY_EVAL_OUTPUT ?? 'test-results/official-eval.json'
   writeFileSync(outPath, JSON.stringify({ summary, outcome, supplemental, resolutions }, null, 2))
   console.log(JSON.stringify(summary, null, 2))
+  if (modeFlags.length && summary.llm_calls === 0) {
+    console.error('The selected provider did not run. Do not report this as a model benchmark.')
+    process.exitCode = 1
+  }
   if (summary.multi_turn_recovery.failed_ids.length || summary.handling.failed_ids.length || summary.violating_intents || summary.supplemental_summary.violating || summary.supplemental_summary.passed !== summary.supplemental_summary.count) {
     process.exitCode = 1
   }

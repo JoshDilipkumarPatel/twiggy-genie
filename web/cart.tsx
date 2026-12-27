@@ -4,9 +4,9 @@ import { ALLERGEN_LABELS, HIGH_VALUE_THRESHOLD_PAISE } from '../src/policy-const
 import { diets } from './account.tsx'
 import type { Ref } from 'react'
 import { ShareCart, type GroupActions } from './groups.tsx'
-import { api, explain, amount, label, rupees, type Cart, type GroupChangeNotice, type GroupSummary, type PaymentMethod, type Pending, type Profile, type Turn } from './api.ts'
+import { api, explain, amount, label, RequestError, rupees, type Cart, type GroupChangeNotice, type GroupSummary, type PaymentMethod, type Pending, type Profile, type Turn } from './api.ts'
 
-function KitchenRequest({cart,refresh,busy}:{cart:Cart,refresh:()=>Promise<void>,busy:boolean}){
+function KitchenRequest({cart,refresh,busy,onUnauthorized}:{cart:Cart,refresh:()=>Promise<void>,busy:boolean,onUnauthorized?:()=>void}){
   const [note,setNote]=useState(cart.kitchen_note?.split(', ')??[])
   const [saving,setSaving]=useState(false)
   const [error,setError]=useState('')
@@ -20,7 +20,10 @@ function KitchenRequest({cart,refresh,busy}:{cart:Cart,refresh:()=>Promise<void>
       try{
         await api('meals/request',{version:cart.cart_version,note})
         await refresh()
-      }catch(cause){setError(explain(cause))}
+      }catch(cause){
+        if (cause instanceof RequestError && cause.code === 'UNAUTHORIZED') onUnauthorized?.()
+        else setError(explain(cause))
+      }
       finally{setSaving(false)}
     }}>Apply requests</button>
     {error&&<p role="alert">{error}</p>}
@@ -73,7 +76,7 @@ export function Basket({
 }: {
   groupRef: Ref<GroupActions>
   groupSummary?: GroupSummary | null
-  onGroupSummary?: (s: GroupSummary) => void
+  onGroupSummary?: (s: GroupSummary | null) => void
   onGuestAdded?: (n: GroupChangeNotice) => void
   explore: () => void
   refresh: () => Promise<void>
@@ -123,7 +126,9 @@ export function Basket({
                 <button className="icon" disabled={busy || item.quantity <= 1} aria-label={'Decrease ' + item.name}
                   onClick={() => edit(item.dish_id, item.quantity - 1)}><Minus size={16} /></button>
                 {item.quantity}
-                <button className="icon" disabled={busy || item.quantity >= 20} aria-label={'Increase ' + item.name}
+                <button className="icon" disabled={busy || item.quantity >= 20 || cart.total_paise + item.price_paise > Math.round(cart.max_total * 100)}
+                  aria-label={'Increase ' + item.name}
+                  title={item.quantity >= 20 ? 'Maximum of 20' : cart.total_paise + item.price_paise > Math.round(cart.max_total * 100) ? 'Over your budget' : 'Add one more'}
                   onClick={() => edit(item.dish_id, item.quantity + 1)}><Plus size={16} /></button>
               </div>
               <button className="icon" aria-label={'Remove ' + item.name} disabled={busy}
@@ -148,7 +153,7 @@ export function Basket({
       {cart.kitchen_note && <p>Kitchen request · {cart.kitchen_note}</p>}
       <Bill cart={cart} />
       {!cart.eligible && <p role="alert" className="error">Check your cart for {cart.issues.map(label).join(', ')}.</p>}
-      <KitchenRequest key={cart.cart_version} cart={cart} refresh={refresh} busy={busy}/>
+      <KitchenRequest key={cart.cart_version} cart={cart} refresh={refresh} busy={busy} onUnauthorized={onUnauthorized}/>
       <button className={hasPending ? 'secondary' : 'primary'} disabled={busy || !cart.eligible} onClick={review}>Review cart</button>
     </>}
     <ShareCart

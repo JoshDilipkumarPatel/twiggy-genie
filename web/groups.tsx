@@ -1,4 +1,4 @@
-import { useEffect, useImperativeHandle, useState, type Ref } from 'react'
+import { useEffect, useImperativeHandle, useRef, useState, type Ref } from 'react'
 import { createPortal } from 'react-dom'
 import { Copy, UsersRound } from 'lucide-react'
 import { ALLERGEN_LABELS } from '../src/policy-constants.ts'
@@ -30,7 +30,7 @@ export function ShareCart({
   summary?: GroupSummary | null
   refresh: () => Promise<void>
   busyEditing: boolean
-  onSummary?: (summary: GroupSummary) => void
+  onSummary?: (summary: GroupSummary | null) => void
   onGuestAdded?: (notice: GroupChangeNotice) => void
   onUnauthorized?: () => void
 }) {
@@ -40,7 +40,10 @@ export function ShareCart({
   const [expiresAt, setExpiresAt] = useState<string | null>(null)
   const [notice, setNotice] = useState('')
   const [busy, setBusy] = useState(false)
+  const busyRef = useRef(busyEditing)
+  busyRef.current = busyEditing
   const isActive = Boolean(url) || activeOnServer || Boolean(summary?.active)
+  const needsLiveStream = cart.items.length > 0 && (isActive || (summary?.splits.length ?? 0) > 1)
 
   useEffect(() => {
     if (!cart.items.length) {
@@ -48,6 +51,7 @@ export function ShareCart({
       setActiveOnServer(false)
       setExpiresAt(null)
       setOpen(false)
+      onSummary?.(null)
       return
     }
     let mounted = true
@@ -62,9 +66,9 @@ export function ShareCart({
     return () => { mounted = false }
   }, [cart.items.length > 0])
 
-  // Real-time host SSE stream for guest joins, dish additions, and live splits (falls back to 4s polling if buffered).
+  // Real-time host SSE stream for active group carts only; avoids teardown during local edits.
   useEffect(() => {
-    if (!cart.items.length || busyEditing) return
+    if (!needsLiveStream) return
     let active = true
     let polling = false
     let pollTimer: number | undefined
@@ -74,7 +78,7 @@ export function ShareCart({
       if (!active || polling) return
       polling = true
       pollTimer = window.setInterval(() => {
-        if (document.hidden) return
+        if (document.hidden || busyRef.current) return
         void refresh().catch(e => {
           if (e instanceof RequestError && e.code === 'UNAUTHORIZED') onUnauthorized?.()
           else setNotice(explain(e))
@@ -96,7 +100,7 @@ export function ShareCart({
         onSummary?.(payload.summary)
         if (payload.notice?.dish_name && payload.notice.actor) {
           onGuestAdded?.(payload.notice)
-          void refresh().catch(() => {})
+          if (!busyRef.current) void refresh().catch(() => {})
         }
       } catch {
         // Ignore malformed SSE payload safely.
@@ -109,7 +113,7 @@ export function ShareCart({
       window.clearInterval(pollTimer)
       source.close()
     }
-  }, [cart.items.length > 0, busyEditing])
+  }, [needsLiveStream])
 
   useEffect(() => {
     if (!isActive || !expiresAt) return
@@ -131,6 +135,7 @@ export function ShareCart({
         setUrl('')
         setActiveOnServer(false)
         setExpiresAt(null)
+        if (summary) onSummary?.({ ...summary, active: false, expires_at: null })
         setNotice('Sharing stopped. Existing items and limits stay in your cart.')
         return 'Sharing stopped.'
       } else {
@@ -187,7 +192,7 @@ export function ShareCart({
   </>
 }
 
-export function JoinCart({browseOwn}:{browseOwn:(query:string)=>void}) {
+export function JoinCart({browseOwn,onUnauthorized}:{browseOwn:(query:string)=>void,onUnauthorized?:()=>void}) {
   const [rawHash, setRawHash] = useState(() => location.hash)
   const token = /^#group=([\w-]{43})$/.exec(rawHash)?.[1]
   const invalidInvite = rawHash.startsWith('#group=') && !token
@@ -213,7 +218,10 @@ export function JoinCart({browseOwn}:{browseOwn:(query:string)=>void}) {
         const result = await api<Shared>('group/view', { token })
         if (active) setCart(old => old && old.version > result.version ? old : result)
       } catch (e) {
-        if (active) { setCart(undefined); setNotice(explain(e)) }
+        if (e instanceof RequestError && e.code === 'UNAUTHORIZED') {
+          active = false
+          onUnauthorized?.()
+        } else if (active) { setCart(undefined); setNotice(explain(e)) }
       }
     }
     void load()
@@ -232,7 +240,10 @@ export function JoinCart({browseOwn}:{browseOwn:(query:string)=>void}) {
     try {
       setCart(await api<Shared>('group/add', { token, cart_version: cart.version, dish_id: id }))
       setNotice('Added. The host will review the final order.')
-    } catch (e) { setNotice(explain(e)) }
+    } catch (e) {
+      if (e instanceof RequestError && e.code === 'UNAUTHORIZED') onUnauthorized?.()
+      else setNotice(explain(e))
+    }
     finally { setBusy(false) }
   }
   return <Modal title="Join group order" close={() => { setRawHash(''); history.replaceState(null, '', location.pathname) }}>

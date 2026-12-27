@@ -7,6 +7,10 @@ import { setTimeout as sleep } from 'node:timers/promises'
 
 // This launcher always uses the dedicated demo container and the offline planner.
 delete process.env.DATABASE_URL
+// The public demo must not enable hosted vision from a developer's shell.
+delete process.env.NVIDIA_API_KEY
+process.env.GENIE_MAX_HOSTED_CALLS = '0'
+process.env.TWIGGY_WEATHER_OFFLINE = '1'
 delete process.env.TWIGGY_BIND_ALL
 delete process.env.PUBLIC_ORIGIN
 Object.assign(process.env, {

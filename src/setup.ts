@@ -1,19 +1,21 @@
 import { createHash } from 'node:crypto'
-import { readdirSync, readFileSync } from 'node:fs'
+import { readFileSync } from 'node:fs'
 import { deepStrictEqual, equal } from 'node:assert/strict'
 import { paise } from './policy.ts'
 
 if (process.argv.includes('--test')) process.env.NODE_ENV = 'test'
-const { provision } = await import('./local-db.ts')
-if(process.env.NODE_ENV!=='production')await provision()
+await import('./env.ts')
+const { databaseUrl, provision } = await import('./local-db.ts')
+if (process.env.NODE_ENV !== 'production' && !databaseUrl) await provision()
 const { pool, tx } = await import('./db.ts')
+const { requiredMigrations } = await import('./readiness.ts')
 const hash = (text: string) => createHash('sha256').update(text.replaceAll('\r\n','\n')).digest('hex')
 
 async function migrate() {
   await tx(async client => {
     await client.query('SELECT pg_advisory_xact_lock(5642981)')
     await client.query('CREATE TABLE IF NOT EXISTS migrations(name text PRIMARY KEY, digest text NOT NULL)')
-    for (const file of readdirSync('migrations').filter(f => /^\d+_.*\.sql$/.test(f)).sort()) {
+    for (const file of requiredMigrations) {
       const sql = readFileSync('migrations/' + file, 'utf8')
       const { rows } = await client.query('SELECT digest FROM migrations WHERE name=$1', [file])
       if (rows.length) {

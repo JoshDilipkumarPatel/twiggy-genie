@@ -53,6 +53,8 @@ test('A request changes the review version, persists on its order and clears on 
     assert.equal((await (await a.request('cart')).json()).kitchen_note,undefined)
     assert.equal((await (await a.request('orders')).json())[0].kitchen_note,updated.kitchen_note)
     await pool.query("UPDATE orders SET status='DELIVERED',next_transition_at=NULL WHERE order_id=$1",[receipt.order_id])
+    await pool.query(`INSERT INTO order_events(order_id,status,occurred_at)
+      SELECT order_id,'DELIVERED',placed_at+(4*eta_minutes+2)*interval '1 second' FROM orders WHERE order_id=$1`,[receipt.order_id])
     await Promise.all([a.request(endpoint,{issue:'late'}),a.request(endpoint,{stars:4})])
     const replay=await (await a.request(endpoint,{issue:'missing'})).json()
     const proof='meals/photo/'+receipt.order_id
@@ -63,6 +65,33 @@ test('A request changes the review version, persists on its order and clears on 
     assert.equal(replay.issue,'late')
     assert.equal((await (await b.request('meals')).json()).ledger.length,0)
     assert.equal((await (await a.request('meals')).json()).ledger[0].credit,2000)
+  }finally{await a.close();await b.close()}
+})
+
+test('No credit for missing evidence or an on-time delivery. Photo-only orders remain manageable by their owner',async()=>{
+  const a=await account(),b=await account()
+  try{
+    for(const delivered of [false,true]){
+      const quote=await a.turn({text:'Order Pav Bhaji'})
+      await a.turn({action:'confirm',pending_id:quote.pending.id})
+      const {rows:[receipt]}=await pool.query("UPDATE orders SET status='DELIVERED',next_transition_at=NULL WHERE user_id=$1 AND status='PLACED' RETURNING order_id",[a.userId])
+      const id=receipt.order_id
+      if(delivered) await pool.query(`INSERT INTO order_events(order_id,status,occurred_at)
+        SELECT order_id,'DELIVERED',placed_at+4*eta_minutes*interval '1 second' FROM orders WHERE order_id=$1`,[id])
+      const path='meals/photo/'+id
+      const photo='data:image/jpeg;base64,'+Buffer.from([255,216,255,224,0,0,0,0,0,0,255,217]).toString('base64')
+      assert.equal((await a.request(path,{photo})).status,204)
+      const attached=async()=> (await (await a.request('meals')).json()).reviews.find((r:{order_id:string})=>r.order_id===id)?.attached
+      assert.equal(await attached(),true)
+      assert.equal((await b.request(path)).status,404)
+      assert.equal((await b.request(path,{photo:null})).status,404)
+      assert.equal((await (await a.request(path)).json()).photo,photo)
+      assert.equal((await a.request(path,{photo:null})).status,204)
+      assert.equal(await attached(),false)
+      const report=await (await a.request('meals/feedback/'+id,{issue:'late'})).json()
+      assert.equal(report.issue,'late')
+      assert.equal(report.credit_paise,0)
+    }
   }finally{await a.close();await b.close()}
 })
 

@@ -91,15 +91,20 @@ export async function place(ctx: Context, channel: Channel, args: z.infer<typeof
     const second = args.high_value_confirmation_id
     if (!second || digest(second) !== row.high_value_hash) throw new Fault('HIGH_VALUE_CONFIRMATION_REQUIRED', 409)
   }
-  // Each preview owns one row per kitchen. Replays return all original orders,
-  // even if the cart has changed or the preview subsequently expired.
+  // A retry can return the original receipt only within the approval window.
+  // After expiry the caller must use track_order, never place_order.
   async function receipt(ids:string[]) {
     const orders = []
     for (const id of ids) orders.push(await getOrder(db, profile.user_id, id))
     const [first,...rest] = orders
     return rest.length ? {...first,additional_orders:rest} : first
   }
-  if (row.ids.length) return receipt(row.ids)
+  if (row.ids.length) {
+    const valid = await db.query(`SELECT 1 FROM previews WHERE user_id=$1
+      AND confirmation_hash=$2 AND expires_at>clock_timestamp()`, [profile.user_id, row.confirmation_hash])
+    if (!valid.rowCount) throw new Fault('CONFIRMATION_EXPIRED', 409)
+    return receipt(row.ids)
+  }
   const cart = await revalidate(ctx, row)
   const ids:string[] = []
   const deliveries = cart.deliveries ?? [{...cart,dish_ids:cart.items.map(item=>item.dish_id)}]

@@ -3,6 +3,7 @@ import { z } from 'zod'
 import { authenticate } from '../accounts.ts'
 import { tokenizeQuery, tokenMatchKind } from '../commerce/catalog.ts'
 import { commandFor, usesHinglish, replyInHinglish } from './hinglish.ts'
+import { textConsent } from './consent.ts'
 import type { Cart, Dish, Preview, ToolName } from '../commerce/schemas.ts'
 import { listUserOrders } from '../commerce/orders.ts'
 import { getContextForUser } from './context.ts'
@@ -13,7 +14,7 @@ import { getPreferences } from '../preferences.ts'
 import { localRank } from './local-ranker.ts'
 import { constrainedTools, localTools } from './local-tools.ts'
 import { parseList, prepareList, spokenDish } from './meal-list.ts'
-import { nvidiaAction } from './nvidia.ts'
+import { chooseMeal, hybridEnabled, interpretMeal, nvidiaAction } from './nvidia.ts'
 import { continueRequest, explainMiss, rankAlternatives, similarBranch, type Candidate, type Preference } from './recovery.ts'
 import { withGenieTools, type CallTool } from '../mcp-client.ts'
 import { DELIVERY_FEE_PAISE, HIGH_VALUE_THRESHOLD_PAISE } from '../policy-constants.ts'
@@ -23,6 +24,7 @@ import {
   count,
   detectPromptInjection,
   mealTier,
+  negatedAction,
   plan,
   readConstraints,
   readRequest,
@@ -48,23 +50,6 @@ export const turnSchema = z.union([
   z.strictObject({ action: z.enum(['confirm', 'decline']), pending_id: z.uuid() }),
 ])
 
-const affirm = new Set([
-  'haan',
-  'haan ji',
-  'yes',
-  'yes please',
-  'confirm',
-  'confirm order',
-  'proceed',
-  'place the order',
-  'go ahead',
-  'yes place order',
-  'yes confirm again',
-  'yes cancel order',
-  'haan order place karo',
-  'haan dobara confirm',
-  'haan order cancel karo',
-])
 const declines = new Set(['nahi', 'nahin', 'no', 'no thanks', 'decline', 'never mind', 'cancel review'])
 
 const fmt = (paiseAmount: number) => '₹' + (paiseAmount / 100).toFixed(2)
@@ -94,6 +79,9 @@ const ordinalIndex: Record<string, number> = {
   '1': 0, one: 0, first: 0,
   '2': 1, two: 1, second: 1,
   '3': 2, three: 2, third: 2,
+  '4': 3, four: 3, fourth: 3,
+  '5': 4, five: 4, fifth: 4,
+  '6': 5, six: 5, sixth: 5,
 }
 
 let activeChats = 0
@@ -405,7 +393,7 @@ export async function runTurn(
     const normalized = clean(text)
     const command = commandFor(normalized)
     const mixed = usesHinglish(text) || (priorHistory.filter(m=>m.role==='user').slice(-2).some(m=>usesHinglish(m.text))
-      && /^(?:confirm|decline|yes|no|review cart|track order|[123]|add option [123]|make it \w+)$/.test(command))
+      && /^(?:confirm|decline|yes|no|review cart|track order|[1-6]|add option [1-6]|make it \w+)$/.test(command))
     c.state.messages.push({ id: randomUUID(), role: 'user', text, trace: [] })
 
     let answer = ''
@@ -414,7 +402,8 @@ export async function runTurn(
     let friendSearch: string | undefined
     let shield: ShieldNotice | undefined
     let streamedLive = false
-    const approve = ('action' in turn && turn.action === 'confirm') || ('text' in turn && affirm.has(normalized))
+    const consent = 'text' in turn ? textConsent(turn.text, c.state.pending?.kind) : 'none'
+    const approve = ('action' in turn && turn.action === 'confirm') || consent === 'approve'
     const reject = ('action' in turn && turn.action === 'decline') || ('text' in turn && declines.has(command))
 
     try {
@@ -470,6 +459,11 @@ export async function runTurn(
         }
 
         // 1. Deterministic server-side approval / decline boundary (never delegated to LLM).
+        if (consent === 'mismatch') {
+          clearPending(c)
+          answer = 'I did not place or cancel an order. Which action would you like to review?'
+          return
+        }
         if (approve || reject) {
           const p = c.state.pending
           if (!p && c.remaining) {
@@ -541,7 +535,14 @@ export async function runTurn(
           return
         }
 
-        if (!activeProvider() && /^(?:hi|hello|hey|namaste)(?: genie)?$/.test(command)) {
+        if (negatedAction.test(command)) {
+          clearPending(c)
+          clearSuggestions(c)
+          answer = 'I left your cart and orders unchanged. What would you like to do next?'
+          return
+        }
+        const hybrid = hybridEnabled()
+        if (/^(?:hi|hello|hey|namaste)(?: genie)?$/.test(command)) {
           const u = c.state.usual
           if (u) {
             const qty = u.quantity > 1 ? `${u.quantity} × ` : ''
@@ -609,7 +610,7 @@ export async function runTurn(
         }
 
         const remaining = c.remaining
-        const rest = /^(?:please )?(?:add|order|review|get) (?:the )?(?:rest|remaining (?:items|dishes)|available (?:items|dishes))(?: please)?$/.test(command) ||
+        const rest = command === 'order these' || /^(?:please )?(?:add|order|review|get) (?:the )?(?:rest|remaining (?:items|dishes)|available (?:items|dishes))(?: please)?$/.test(command) ||
           (Boolean(remaining) && /^(?:please )?(?:at|ad|had) (?:the )?(?:rest|remaining (?:items|dishes)|available (?:items|dishes))(?: please)?$/.test(command))
         c.remaining = undefined
         if (rest && !remaining) {
@@ -632,17 +633,44 @@ export async function runTurn(
             c.remaining = result.remaining
             turnActions = result.actions ?? []
             if (result.cards?.length) {
-              turnCards = result.cards
+              // A list card is also a constrained choice. Do not let a click
+              // bypass the exclusions, total or ETA specified in this turn.
+              turnCards = result.cards.map(card => ({ ...card, suggestion_id: randomUUID() }))
+              c.suggestions = turnCards.map(card => ({
+                id: card.suggestion_id!, dish_id: card.dish_id, restaurant_id: card.restaurant_id,
+                name: card.name, restaurant_name: card.restaurant_name, total_paise: card.total_paise,
+                eta_minutes: card.eta_minutes, quantity: 1, caps: caps({filters: list.filters, mode:'suggest'}),
+              }))
+              c.suggestions_expires_at = new Date(Date.now() + SUGGESTION_TTL_MS).toISOString()
               emit({ type: 'cards', cards: turnCards })
             }
           }
           return
         }
 
-        // 3. Live LLM tool-calling agent path when a hosted or local model provider is configured.
-        // List orders use a single versioned cart edit. Other requests can use the general loop.
-        const llmConfig = /^(?:order|press order|place order|place my order|order now|order kar do|review cart|track order)$/.test(command) ? null : activeProvider()
-        if (llmConfig) {
+        // Free-form providers can browse. Use the same server-side planner
+        // as offline Genie for quantities, edits, constrained meals and orders.
+        const allowFallback =
+          process.env.GENIE_FALLBACK_OFFLINE === '1' ||
+          (process.env.NODE_ENV === 'production' && process.env.GENIE_FALLBACK_OFFLINE !== '0')
+        const discovery = !hybrid && !c.recovery && !c.suggestions?.length &&
+          /^(?:please )?(?:suggest|show|find|recommend|browse|list|search)\b/.test(command) &&
+          !/\b(?:cart|order|weather|mausam|right now|usual|option|choice)\b/.test(command)
+        let llmConfig: ReturnType<typeof activeProvider> = null
+        if (discovery) {
+          try {
+            llmConfig = activeProvider()
+          } catch (err) {
+            if (err instanceof Fault && err.code === 'PROVIDER_ERROR' && allowFallback) {
+              emit({ type: 'model_fallback', name: 'agent_loop' })
+            } else {
+              throw err
+            }
+          }
+        }
+        const browse = llmConfig ? readRequest(text) : undefined
+        if (llmConfig && browse?.mode === 'suggest' && !browse.quantity && !browse.restaurant &&
+            !Object.keys(browse.filters).length) {
           clearSuggestions(c)
           const currentCart = await call('view_cart', {})
           const [recentOrders, ctxInfo, prefs, groupRow] = await Promise.all([
@@ -652,20 +680,9 @@ export async function runTurn(
             pool.query('SELECT 1 FROM group_links WHERE owner_id = $1 AND expires_at > clock_timestamp()', [userId]).catch(() => ({ rowCount: 0 })),
           ])
           const priorVisibleCards = [...c.state.messages].reverse().find(m => m.role === 'assistant' && m.cards?.length)?.cards
-          let cartChanged = false
-          let latestQuote: Preview | undefined
-          let streamedSuffix = ''
           const modelCall: CallTool = async (name, args) => {
-            if (name === 'add_to_cart' || name === 'preview_order') {
-              const explicitOrder = /\b(?:order|add|buy|checkout|get me|give me|bring me|swap|replace|remove|delete|drop|make it|double|usual|put\b.+\bcart)\b/.test(command)
-              const explicitSuggest = /\b(?:suggest|show|recommend|list|browse|find|dikhao|sujhao|starving|craving)\b/.test(command)
-              if (!explicitOrder && explicitSuggest) {
-                throw new Fault('DISCOVERY_ONLY')
-              }
-              if (name === 'add_to_cart' && ['clear', 'switch'].includes((args as { operation?: string }).operation ?? '')
-                && !/\b(?:clear|empty|reset|start over|switch|different restaurant|another restaurant)\b/.test(command)) {
-                throw new Fault('EXPLICIT_CLEAR_REQUIRED')
-              }
+            if (!['search_restaurants', 'get_menu', 'view_cart', 'track_order'].includes(name)) {
+              throw new Fault('DISCOVERY_ONLY')
             }
             const result = await call(name, args)
             if (name === 'search_restaurants' || name === 'get_menu') {
@@ -674,10 +691,6 @@ export async function runTurn(
                 turnCards = extracted
                 emit({ type: 'cards', cards: extracted })
               }
-            }
-            if (name === 'add_to_cart') {
-              cartChanged = (result as Cart).items.length > 0
-              latestQuote = undefined
             }
             return result
           }
@@ -710,7 +723,6 @@ export async function runTurn(
                 tasteNotes: c.state.memory ? prefs?.taste_notes.slice(-6).map(n => `${n.dish_name}: ${n.sentiment.replace('_', ' ')}`) : undefined,
               },
               call: modelCall,
-              onPreview: preview => { latestQuote = preview },
               onTextDelta: chunk => {
                 if (!chunk) return
                 streamedLive = true
@@ -718,33 +730,7 @@ export async function runTurn(
               },
               emit,
             })
-            if (latestQuote) {
-              setPendingFromPreview(c, latestQuote)
-              turnCards = []
-              const quoteText = previewReply(latestQuote, mixed)
-              const totalShort = '₹' + (latestQuote.cart.total_paise / 100)
-              const mentionsTotal = answer.includes(fmt(latestQuote.cart.total_paise)) || answer.includes(totalShort)
-              if (answer && !mentionsTotal) {
-                streamedSuffix = `\n\n${quoteText}`
-                answer = `${answer}${streamedSuffix}`
-              } else if (!streamedLive) {
-                answer = quoteText
-              }
-            } else if (cartChanged) {
-              turnCards = []
-              await review()
-              if (streamedLive) streamedSuffix = `\n\n${answer}`
-            } else if (turnCards.length) {
-              let parsedCaps: Suggestion['caps'] = {}
-              try {
-                const parsed = readConstraints(text)
-                parsedCaps = {
-                  ...(parsed.filters.diet ? { diet: parsed.filters.diet } : {}),
-                  ...(parsed.filters.exclude_allergens?.length ? { exclude_allergens: parsed.filters.exclude_allergens } : {}),
-                  ...(parsed.filters.max_price_inr !== undefined ? { max_total_inr: parsed.filters.max_price_inr } : {}),
-                  ...(parsed.filters.max_eta_minutes !== undefined ? { max_eta_minutes: parsed.filters.max_eta_minutes } : {}),
-                }
-              } catch { /* Preserve profile/cart caps if free-form text has unrecognized words. */ }
+            if (turnCards.length) {
               c.suggestions = turnCards.slice(0, 6).map(card => {
                 const id = randomUUID()
                 card.suggestion_id = id
@@ -757,20 +743,14 @@ export async function runTurn(
                   total_paise: card.total_paise,
                   eta_minutes: card.eta_minutes,
                   quantity: 1,
-                  caps: parsedCaps,
+                  caps: caps(browse),
                 }
               })
               c.suggestions_expires_at = new Date(Date.now() + SUGGESTION_TTL_MS).toISOString()
             }
-            if (streamedLive && streamedSuffix) {
-              emit({ type: 'text', text: streamedSuffix })
-            }
             return
           } catch (err) {
             streamedLive = false
-            const allowFallback =
-              process.env.GENIE_FALLBACK_OFFLINE === '1' ||
-              (process.env.NODE_ENV === 'production' && process.env.GENIE_FALLBACK_OFFLINE !== '0')
             if (err instanceof Fault && err.code === 'PROVIDER_ERROR' && allowFallback) {
               emit({ type: 'model_fallback', name: 'agent_loop' })
             } else {
@@ -903,6 +883,8 @@ export async function runTurn(
             return
           }
           const oldLine = targetLines[0]
+          const wantsMilder = /\b(?:less spicy|milder|kam (?:teekha|tikha|spicy))\b/.test(swap[2])
+          const score = (d: Dish) => d.spice_score ?? ({ mild: 1, medium: 2, hot: 4 }[d.spice_level])
           const wantsCheaper = /\bcheaper\b/.test(swap[2])
           const desired = wantsCheaper
             ? await plan(swap[2].replace(/\bcheaper\b/g, '').trim() || 'something', emit)
@@ -925,6 +907,7 @@ export async function runTurn(
             const eligible = dishes.filter(d =>
               d.dish_id !== oldLine.dish_id &&
               fitsBudget(d) &&
+              (!wantsMilder || score(d) < score(oldLine)) &&
               (!wantsCheaper || d.price_paise < oldLine.price_paise)
             )
             if (!eligible.length) return undefined
@@ -936,18 +919,14 @@ export async function runTurn(
             return sorted[0]
           }
           let pick = chooseSwap(menu.dishes)
-          if (!pick && desired.filters.spice === 'mild') {
+          if (!pick && wantsMilder) {
             menu = await call('get_menu', {
               restaurant_id: kitchen,
               ...desired.filters,
               spice: undefined,
               limit: 25,
             })
-            const oldScore = oldLine.spice_score ?? (oldLine.spice_level === 'hot' ? 4 : oldLine.spice_level === 'medium' ? 2 : 1)
-            const milder = menu.dishes
-              .filter(d => (d.spice_score ?? (d.spice_level === 'hot' ? 4 : d.spice_level === 'medium' ? 2 : 1)) < oldScore)
-              .sort((a, b) => (a.spice_score ?? 3) - (b.spice_score ?? 3))
-            pick = chooseSwap(milder)
+            pick = chooseSwap(menu.dishes.sort((a, b) => score(a) - score(b)))
           }
           if (!pick) {
             answer = 'No eligible replacement at this restaurant fits your limits, so I kept your current cart unchanged. Say “review cart” to proceed or name another dish.'
@@ -999,16 +978,19 @@ export async function runTurn(
         ) {
           clearSuggestions(c)
           const ctxInfo = await getContextForUser(userId)
-          const cap = Math.round(cart.max_total * 100)
+          const weatherRequest = readConstraints(text)
+          const requested = weatherRequest.filters
+          const cap = Math.round(Math.min(cart.max_total, requested.max_price_inr ?? Infinity) * 100)
           const f = ctxInfo.recommended_filters
           let hit = await call('search_restaurants', {
             ...(f.spice ? { spice: f.spice } : {}),
+            ...requested,
             max_price_inr: cap / 100,
             limit: 15,
             sort_by: 'rating',
           })
-          if (!hit.restaurants.length && f.spice) {
-            hit = await call('search_restaurants', { max_price_inr: cap / 100, limit: 15, sort_by: 'rating' })
+          if (!hit.restaurants.length && f.spice && !requested.spice) {
+            hit = await call('search_restaurants', { ...requested, max_price_inr: cap / 100, limit: 15, sort_by: 'rating' })
           }
           const picks: Suggestion[] = []
           const seen = new Set<string>()
@@ -1028,7 +1010,7 @@ export async function runTurn(
               total_paise: d.total_paise,
               eta_minutes: d.eta_minutes,
               quantity: 1,
-              caps: {},
+              caps: caps({filters: requested, mode: 'suggest'}),
             })
             if (picks.length >= 3) break
           }
@@ -1046,7 +1028,7 @@ export async function runTurn(
         }
 
         if (c.suggestions?.length) {
-          const pickIdx = /^(?:(?:please\s+)?(?:add|order|pick|select|choose|get|ill take|i want|go with)\s+)?(?:the\s+)?(?:option|choice|number|#)?\s*(1|2|3|one|two|three|first|second|third)(?:\s+one)?(?:\s+(?:please|to my cart|to cart))?$/.exec(command)
+          const pickIdx = /^(?:(?:please\s+)?(?:add|order|pick|select|choose|get|ill take|i want|go with)\s+)?(?:the\s+)?(?:option|choice|number|#)?\s*(1|2|3|4|5|6|one|two|three|four|five|six|first|second|third|fourth|fifth|sixth)(?:\s+one)?(?:\s+(?:please|to my cart|to cart))?$/.exec(command)
           const namedPick = !pickIdx
             ? /^(?:please\s+)?(?:add|order|pick|select|choose|get|ill take|i want|go with)\s+(?:the\s+)?(.+?)(?:\s+(?:please|to my cart|to cart))?$/.exec(command)
             : null
@@ -1156,7 +1138,12 @@ export async function runTurn(
           return
         }
 
-        const sort_by = preference === 'cheaper' ? 'price' : preference === 'best rated' ? 'rating' : 'eta'
+        const intent = hybrid && !recovery ? await interpretMeal(text,emit) : undefined
+        // A bare meal request can create a review, never a placement. Only
+        // interpret a soft question as browsing when the transcript supports it.
+        if (intent?.discovery_only && /\?|\b(?:maybe|explore|thoughts|curious|considering|thinking)\b/i.test(text)
+          && !/\b(?:order|add|buy|get me|give me|bring me)\b/.test(command)) request.mode='suggest'
+        const sort_by = preference === 'cheaper' ? 'price' : preference === 'best rated' ? 'rating' : preference ? 'eta' : intent?.sort_by ?? 'eta'
         const search = { ...f, max_price_inr: single / 100, limit: 25, sort_by, query: request.restaurant ?? f.query } as const
         const agent = process.env.GENIE_PROVIDER === 'nvidia' ? constrainedTools(text,emit,nvidiaAction)
           : process.env.GENIE_PROVIDER === 'local-tools' ? localTools(text, emit) : null
@@ -1205,13 +1192,23 @@ export async function runTurn(
             })
         }
 
+        // Discovery can match kitchen cuisines. An explicit food query must
+        // match the actual line before it can reach any planner's shortlist.
+        if (f.query) {
+          const tokens=tokenizeQuery(f.query)
+          candidates=candidates.filter(({d})=>tokens.every(token=>
+            d.name.toLowerCase().includes(token) || d.cuisine.toLowerCase().includes(token)
+          ))
+        }
         // A named kitchen is a preference that requires explicit permission to change.
         // Offer the same dish elsewhere without treating an alternative as consent.
         if (!candidates.length && cart.items.length && request.restaurant && f.query && !sameOnly) {
           const other = await call('search_restaurants',{...search,query:f.query})
           const tokens = tokenizeQuery(f.query)
           candidates = other.restaurants.filter(r=>!matchesBranch(r.name,request.restaurant!))
-            .flatMap(r=>r.dishes.filter(d=>tokens.every(t=>d.name.toLowerCase().includes(t))).map(d=>({r,d})))
+            .flatMap(r=>r.dishes.filter(d=>tokens.every(t=>
+              d.name.toLowerCase().includes(t) || d.cuisine.toLowerCase().includes(t)
+            )).map(d=>({r,d})))
           if (candidates.length) {
             alternativeFor = 'I couldn’t match “'+f.query+'” at '+request.restaurant+' within your limits. These restaurants have it.'
           }
@@ -1346,6 +1343,18 @@ export async function runTurn(
           return
         }
 
+        // Explicit dish and branch requests keep their precise catalog match.
+        // For open-ended requests the model can rank only the best eligible tier.
+        if (hybrid && intent && !f.query && !request.restaurant && !preference) {
+          const tier=mealTier(candidates[0].d,request)
+          const options=candidates.filter(x=>mealTier(x.d,request)===tier).slice(0,5)
+          const id=await chooseMeal(text,options.map(({d,r})=>({
+            dish_id:d.dish_id,name:d.name,total_paise:projected(r.restaurant_id,d),
+            eta_minutes:d.eta_minutes,rating:d.rating
+          })),emit)
+          const chosen=options.find(x=>x.d.dish_id===id)
+          if(chosen) candidates=[chosen,...candidates.filter(c=>c!==chosen)]
+        }
         const best = candidates[0]
         const newDelivery = cart.items.length && !existing.has(best.r.restaurant_id) && !request.restaurant && !different
         const deliveryNotice = (quote:Cart) => {
@@ -1368,11 +1377,7 @@ export async function runTurn(
           return
         }
         const menu = await call('get_menu', { restaurant_id: best.r.restaurant_id, ...f, limit: 25 })
-        const pick =
-          menu.dishes.find(d => d.dish_id === best.d.dish_id) ??
-          (request.restaurant
-            ? menu.dishes.find(d => d.price_paise * q + (d.total_paise - d.price_paise) <= cap)
-            : undefined)
+        const pick = menu.dishes.find(d => d.dish_id === best.d.dish_id)
         if (!pick) {
           answer = 'The selected dish is no longer eligible. Please try another request.'
           return

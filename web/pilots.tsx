@@ -4,22 +4,21 @@ import { DELIVERY_FEE_PAISE } from '../src/policy-constants.ts'
 
 type RecordLine={
   restaurant_id:string, restaurant_name:string, order_id:string, placed_at:string, units:number,
-  total_paise:number, credit:number
+  total_paise:number, credit:number, portion?:string|null, issue?:string|null
 }
-type Rating={order_id:string,portion?:string,issue?:string}
 const weekday=(value:string)=>new Date(Date.parse(value)+19800000).getUTCDay()
 const weekdays=['Sun','Mon','Tue','Wed','Thu','Fri','Sat']
 
-export function KitchenPilot({entries,reviews,orders}:{
-  entries:RecordLine[],reviews:Rating[],orders:Order[]
+export function KitchenPilot({entries,orders}:{
+  entries:RecordLine[],orders:Order[]
 }){
   const [selected,setSelected]=useState('')
   const kitchens=Array.from(new Set(entries.map(e=>e.restaurant_id)))
   const id=kitchens.includes(selected)?selected:kitchens[0]
-  if(!id)return <p>Deliver a simulated meal to explore kitchen demand.</p>
+  if(!id)return <p>Complete a delivery to explore kitchen demand.</p>
   const rows=entries.filter(e=>e.restaurant_id===id)
   const units=weekdays.map((_,day)=>rows.filter(e=>weekday(e.placed_at)===day).reduce((sum,r)=>sum+r.units,0))
-  const portions=reviews.filter(r=>r.portion&&rows.some(e=>e.order_id===r.order_id))
+  const portions=rows.filter(r=>r.portion)
   const menu=new Map<string,number>()
   for(const order of orders){
     if(!rows.some(e=>e.order_id===order.order_id))continue
@@ -38,7 +37,7 @@ export function KitchenPilot({entries,reviews,orders}:{
     <small>Portions by weekday · {portions.filter(r=>r.portion==='enough').length} of {portions.length} portion reviews were just right</small>
     {popular.length>0&&<div><b>Most ordered from recent receipts</b>{popular.map(([dish,n])=>
       <p key={dish}>{n} × {dish}</p>)}</div>}
-    <small>{reviews.filter(r=>r.issue&&rows.some(e=>e.order_id===r.order_id)).length} reported issues across {rows.length} deliveries</small>
+    <small>{rows.filter(r=>r.issue).length} reported issues across {rows.length} deliveries</small>
   </section>
 }
 
@@ -50,7 +49,7 @@ export function TeamPilot({entries}:{entries:RecordLine[]}){
   const net=receipts.reduce((sum,e)=>sum+e.total_paise-e.credit,0)
   const cap=members*limit*100
   const teamCost=Math.min(net,cap)
-  const statement=['Team meal · simulated claim',...receipts.map(o=>o.restaurant_name+' #'+o.order_id+' · '+amount(o.total_paise-o.credit)),
+  const statement=['Team meal · expense estimate',...receipts.map(o=>o.restaurant_name+' #'+o.order_id+' · '+amount(o.total_paise-o.credit)),
     members+' people · '+amount(cap)+' allowance','Covered '+amount(teamCost)+' · Due from team '+amount(net-teamCost)].join('\n')
   return <section className="meal-block">
     <h3>Team allowance</h3>

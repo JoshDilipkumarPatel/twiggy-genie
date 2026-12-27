@@ -19,7 +19,9 @@ export async function withGenieTools<T>(userId: string, session: string, work:(c
     await client.connect(transport,{ timeout:5000 })
     let calls = 0
     const call: CallTool = async <K extends ToolName>(name:K,args:unknown) => {
-      if (++calls > 12) throw new Fault('TOOL_LIMIT')
+      // Up to eight lines can each need an exact search and a fallback.
+      // Reserve capacity for view, the atomic edit and the mandatory preview.
+      if (++calls > 20) throw new Fault('TOOL_LIMIT')
       const result = CallToolResultSchema.parse(await client.callTool({name,arguments:args as Record<string,unknown>},undefined,{timeout:8000}))
       if (result.isError) {
         const first = result.content[0]

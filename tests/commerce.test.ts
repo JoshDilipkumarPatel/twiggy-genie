@@ -205,7 +205,8 @@ test('owner and channel isolation, 10 simultaneous placements and lost response 
   assert.ok(orders.every(o => o.order_id === order_id && o.total_paise === 27800))
   await denied(place(a, alternate.confirmation_id), 'STALE_PREVIEW')
   await pool.query('UPDATE previews SET expires_at=now() WHERE user_id=$1', [a])
-  assert.equal((await place(a, confirmation_id)).order_id, order_id)
+  await denied(place(a, confirmation_id), 'CONFIRMATION_EXPIRED')
+  assert.equal((await runTool(a, 'track_order', { order_id })).order_id, order_id)
   assert.equal(await countOrders(a), 1)
   assert.equal(await countOrders(b), 0)
   const lines = (await pool.query('SELECT dish_id,quantity,price_paise FROM order_items WHERE order_id=$1', [order_id])).rows

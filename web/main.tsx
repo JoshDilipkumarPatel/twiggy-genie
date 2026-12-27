@@ -71,10 +71,12 @@ function Workspace({
   const [lastUsage, setLastUsage] = useState<Usage | undefined>(undefined)
   const [context, setContext] = useState<ContextSuggestion | null>(null)
   const [error, setError] = useState('')
+  const [locationNotice, setLocationNotice] = useState('')
   const [profileError, setProfileError] = useState('')
   const [modal, setModal] = useState(false)
   const [tab, setTab] = useState<Tab>('chat')
   const [browseQuery, setBrowseQuery] = useState('')
+  const [browseQuerySeq, setBrowseQuerySeq] = useState(0)
   const [browseRestaurant, setBrowseRestaurant] = useState<{ id: string; name: string } | null>(null)
   const [connecting, setConnecting] = useState(false)
   const [inspecting, setInspecting] = useState(false)
@@ -102,20 +104,27 @@ function Workspace({
     setState(nextChat)
   }, [])
 
+  const selectTab = useCallback((next: Tab) => {
+    setError('')
+    setTab(next)
+    setMobileCart(false)
+  }, [])
+
   useEffect(()=>{
     function openDishSearch() {
       if (!location.hash.startsWith('#dish=')) return
       const term=new URLSearchParams(location.hash.slice(1)).get('dish')?.trim()
       history.replaceState(null,'',location.pathname)
       if(!term || term.length>80 || /[\u0000-\u001f]/.test(term)) return
+      setBrowseRestaurant(null)
       setBrowseQuery(term)
-      setTab('browse')
-      setMobileCart(false)
+      setBrowseQuerySeq(s => s + 1)
+      selectTab('browse')
     }
     openDishSearch()
     window.addEventListener('hashchange',openDishSearch)
     return ()=>window.removeEventListener('hashchange',openDishSearch)
-  },[])
+  },[selectTab])
 
   function fail(cause: unknown) {
     if (cause instanceof RequestError && cause.code === 'UNAUTHORIZED') exit()
@@ -279,11 +288,12 @@ function Workspace({
 
   async function savePaymentMethod(method: PaymentMethod) {
     if (!prefs) return
-    const next = { ...prefs, payment_method: method }
-    setPrefs(next)
+    const previous = prefs
+    setPrefs({ ...prefs, payment_method: method })
     try {
       setPrefs(await api<UserPreferences>('preferences', { payment_method: method }, 'PUT'))
     } catch (cause) {
+      setPrefs(previous)
       fail(cause)
     }
   }
@@ -310,11 +320,26 @@ function Workspace({
     if (busy) return
     setBusy(true)
     setError('')
+    setLocationNotice('')
     try {
       const updated = await api<Profile>('preferences/apply', payload)
+      const unchangedProfile =
+        Boolean(payload.profile_id) &&
+        !payload.address_id &&
+        updated.diet === profile.diet &&
+        updated.budget === profile.budget &&
+        updated.allergens.length === profile.allergens.length &&
+        updated.allergens.every(a => profile.allergens.includes(a))
       setProfile(updated)
-      await refresh()
-      setSelectLocation(false)
+      await Promise.all([
+        refresh(),
+        api<UserPreferences>('preferences').then(setPrefs).catch(() => {}),
+      ])
+      if (unchangedProfile) {
+        setLocationNotice('Household presets only tighten limits. Use Edit address and profile to relax diet, allergens, or budget.')
+      } else {
+        setSelectLocation(false)
+      }
     } catch (cause) {
       fail(cause)
     } finally {
@@ -328,7 +353,10 @@ function Workspace({
     setProfileError('')
     try {
       setProfile(await api<Profile>('profile', nextProfile, 'PATCH'))
-      await refresh()
+      await Promise.all([
+        refresh(),
+        api<UserPreferences>('preferences').then(setPrefs).catch(() => {}),
+      ])
       setModal(false)
     } catch (cause) {
       if (cause instanceof RequestError && cause.code === 'UNAUTHORIZED') exit()
@@ -423,23 +451,23 @@ function Workspace({
       <aside className="rail">
         <Brand />
         <div className="rail-caption">WORKSPACE</div>
-        <button className={tab === 'chat' ? 'nav active' : 'nav'} onClick={() => setTab('chat')}>
+        <button title="Genie chat" className={tab === 'chat' ? 'nav active' : 'nav'} onClick={() => selectTab('chat')}>
           <MessageCircle size={19} /> Genie chat
         </button>
-        <button className={tab === 'browse' ? 'nav active' : 'nav'} onClick={() => { setBrowseRestaurant(null); setTab('browse') }}>
+        <button title="Browse" className={tab === 'browse' ? 'nav active' : 'nav'} onClick={() => { setBrowseRestaurant(null); setBrowseQuery(''); setBrowseQuerySeq(s => s + 1); selectTab('browse') }}>
           <Store size={19} /> Browse
         </button>
         {mealTabs.map(({id,name,icon:Icon})=><button key={id} title={name} aria-label={name}
-          className={tab===id?'nav active':'nav'} onClick={()=>{setPlanSeed('');setTab(id);setMobileCart(false)}}>
+          className={tab===id?'nav active':'nav'} onClick={()=>{setPlanSeed('');selectTab(id)}}>
           <Icon size={19}/>{name}
         </button>)}
-        <button className={tab === 'orders' ? 'nav active' : 'nav'} onClick={() => setTab('orders')}>
+        <button title="Order history" className={tab === 'orders' ? 'nav active' : 'nav'} onClick={() => selectTab('orders')}>
           <History size={19} /> Order history
         </button>
-        <button className="nav" aria-label="Connect an assistant" title="Connect an assistant" onClick={() => setConnecting(true)}>
+        <button className="nav" aria-label="Connect an assistant" title="Connect an assistant" onClick={() => { setMobileCart(false); setConnecting(true) }}>
           <Plug size={19} /> Assistants
         </button>
-        <button className="nav" aria-label="Safety and MCP Inspector" title="Safety & MCP Inspector" onClick={() => setInspecting(true)}>
+        <button className="nav" aria-label="Safety and MCP Inspector" title="Safety & MCP Inspector" onClick={() => { setMobileCart(false); setInspecting(true) }}>
           <ShieldCheck size={19} /> Inspector
         </button>
         <div className="rail-bottom">
@@ -448,7 +476,9 @@ function Workspace({
           </span>
           <button
             className="account-button"
+            title="My profile"
             onClick={() => {
+              setMobileCart(false)
               setProfileError('')
               setModal(true)
             }}
@@ -470,7 +500,7 @@ function Workspace({
           <div className="header-actions">
             <button type="button" className="header-location secondary" aria-haspopup="dialog"
               aria-label={'Delivery location, '+profile.city} disabled={busy}
-              onClick={()=>{setError('');setSelectLocation(true)}}>
+              onClick={()=>{setError('');setLocationNotice('');setSelectLocation(true)}}>
               <MapPin size={17}/><span>{profile.city}</span><ChevronDown size={15}/>
             </button>
             <button className="mobile-toggle secondary" onClick={() => setMobileCart(v => !v)}>
@@ -480,11 +510,12 @@ function Workspace({
         </header>
 
         {tab !== 'chat' && tab !== 'orders' && tab !== 'browse' ? (
-          <Meals key={tab+profile.city+profile.budget+profile.diet+profile.allergens.join()} section={tab}
+          <Meals key={tab+profile.city+profile.latitude+','+profile.longitude+profile.budget+profile.diet+profile.allergens.join()} section={tab}
             profile={profile} prefs={prefs} cart={cart} orders={orders} seed={planSeed}
-            busy={busy} open={(next,seed='')=>{setPlanSeed(seed);setTab(next);setMobileCart(false)}}
-            inspectKitchen={(id,name)=>{setBrowseRestaurant({id,name});setBrowseQuery('');setTab('browse')}}
-            group={()=>{setTab('chat');void send({text:'create group link'})}}
+            busy={busy} errorMessage={error} clearError={()=>setError('')} onUnauthorized={exit}
+            open={(next,seed='')=>{setPlanSeed(seed);selectTab(next)}}
+            inspectKitchen={(id,name)=>{setBrowseRestaurant({id,name});setBrowseQuery('');setBrowseQuerySeq(s=>s+1);selectTab('browse')}}
+            group={()=>{selectTab('chat');void send({text:'create group link'})}}
             saveNotes={async taste_notes=>setPrefs(await api<UserPreferences>('preferences',{taste_notes},'PUT'))}
             add={async input=>{
               if(busy || !cart) return
@@ -495,9 +526,12 @@ function Workspace({
                 const result=await api<Cart>('cart/edit',{...input,expected_cart_version:cart.cart_version,allow_split:true})
                 setCart(result)
                 setState(await api<ChatState>('chat'))
-                setMobileCart(false)
-                setTab('chat')
+                selectTab('chat')
               } catch(err) {
+                if (err instanceof RequestError && err.code === 'UNAUTHORIZED') {
+                  exit()
+                  return
+                }
                 await refresh().catch(()=>{})
                 throw err
               } finally {setBusy(false)}
@@ -506,7 +540,9 @@ function Workspace({
           />
         ) : tab === 'orders' ? (
           <main className="orders-view">
-            <button className="secondary" onClick={()=>setTab('help')}>Delivery help &amp; ratings</button>
+            {error && <div className="error spread" role="alert"><p>{error}</p><button className="link" onClick={() => setError('')}>Dismiss</button></div>}
+            {groupMessage && <p role="status" className="limits">{groupMessage}</p>}
+            <button className="secondary" onClick={()=>selectTab('help')}>Delivery help &amp; ratings</button>
             <div className="spread">
               <h1>Order history</h1>
               <small className="demo">
@@ -539,13 +575,14 @@ function Workspace({
             cart={cart}
             busy={busy}
             initialQuery={browseQuery}
+            querySeq={browseQuerySeq}
             selectedRestaurant={browseRestaurant}
             onSelectRestaurant={setBrowseRestaurant}
             onAdd={card => void addCard(card)}
             onEdit={(id,quantity)=>void edit(id,quantity)}
             errorMessage={error}
             onAskGenie={prompt => {
-              setTab('chat')
+              selectTab('chat')
               void send({ text: prompt })
             }}
             onUnauthorized={exit}
@@ -566,9 +603,10 @@ function Workspace({
             onEditCard={(id, quantity) => void edit(id, quantity)}
             onViewMenu={card => {
               setBrowseRestaurant({ id: card.restaurant_id, name: card.restaurant_name })
-              setTab('browse')
+              selectTab('browse')
             }}
             onVisionError={msg => setError(msg)}
+            onUnauthorized={exit}
             error={error}
             clearError={() => setError('')}
           >
@@ -660,17 +698,19 @@ function Workspace({
               {prefs.saved_profiles.map(p=><option key={p.id} value={p.id}>{p.name} · {p.diet} · {rupees(p.budget)}</option>)}
             </select>
           </label>}
-          <small>Changing the address or profile requires a fresh order review.</small>
+          <small>Household presets only tighten limits. Changing the address or profile requires a fresh order review.</small>
+          {locationNotice && <p role="status" className="order-notice">{locationNotice}</p>}
           {error && <p role="alert" className="error">{error}</p>}
         </div>
       </Modal>}
-      <JoinCart browseOwn={query=>{
+      <JoinCart onUnauthorized={exit} browseOwn={query=>{
+        setBrowseRestaurant(null)
         setBrowseQuery(query)
-        setTab('browse')
-        setMobileCart(false)
+        setBrowseQuerySeq(s => s + 1)
+        selectTab('browse')
       }}/>
-      {connecting && <Assistants close={() => setConnecting(false)} />}
-      {inspecting && <Inspector close={() => setInspecting(false)} />}
+      {connecting && <Assistants close={() => setConnecting(false)} onUnauthorized={exit} />}
+      {inspecting && <Inspector close={() => setInspecting(false)} onUnauthorized={exit} />}
       {modal && (
         <EditProfile
           cities={cities}

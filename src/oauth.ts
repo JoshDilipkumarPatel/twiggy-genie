@@ -10,7 +10,7 @@ import { limit, origin } from './web-auth.ts'
 const CSRF_SECRET = randomBytes(32)
 const ALLOWED_SCOPES = new Set(['mcp:read', 'mcp:order'])
 
-const registerSchema = z.strictObject({
+const registerSchema = z.object({
   client_name: z.string().trim().min(1).max(80),
   redirect_uris: z.array(z.string().trim().min(8).max(300)).min(1).max(5),
   token_endpoint_auth_method: z.literal('none').optional(),
@@ -65,9 +65,9 @@ function normalizeScope(raw?: string): string {
   return parts.length ? [...new Set(parts)].join(' ') : 'mcp:read mcp:order'
 }
 
-function signCsrf(sessionHash: string, clientId: string, redirectUri: string, challenge: string): string {
+function signCsrf(sessionHash: string, clientId: string, redirectUri: string, challenge: string, scope: string): string {
   return createHmac('sha256', CSRF_SECRET)
-    .update(JSON.stringify([sessionHash, clientId, redirectUri, challenge]))
+    .update(JSON.stringify([sessionHash, clientId, redirectUri, challenge, scope]))
     .digest('base64url')
 }
 
@@ -77,15 +77,7 @@ function verifyCsrf(actual: string, expected: string): boolean {
   return a.length === b.length && timingSafeEqual(a, b)
 }
 
-function consentHtml(body: string): string {
-  return `<!doctype html>
-<html lang="en-IN">
-<head>
-<meta charset="utf-8" />
-<meta name="viewport" content="width=device-width, initial-scale=1" />
-<title>Authorize MCP Client · Twiggy Genie</title>
-<style>
-body{margin:0;min-height:100vh;display:grid;place-items:center;background:#f8f5ef;color:#262923;font-family:system-ui,-apple-system,sans-serif;padding:24px}
+const CONSENT_CSS = `body{margin:0;min-height:100vh;display:grid;place-items:center;background:#f8f5ef;color:#262923;font-family:system-ui,-apple-system,sans-serif;padding:24px}
 main{max-width:460px;width:100%;background:#fffdf8;border:1px solid #e2dcd0;border-radius:16px;padding:28px;box-shadow:0 10px 26px rgba(41,45,37,.07)}
 h1{margin:0 0 8px;font-size:22px}
 p{margin:0 0 14px;line-height:1.5;color:#55584e;font-size:14px}
@@ -93,15 +85,62 @@ p{margin:0 0 14px;line-height:1.5;color:#55584e;font-size:14px}
 .row{display:flex;gap:10px;margin-top:18px}
 button,a.btn{flex:1;padding:11px 16px;border-radius:10px;font-weight:600;font-size:14px;text-align:center;text-decoration:none;border:0;cursor:pointer}
 .primary{background:#c44b27;color:#fff}
-.secondary{background:#f3ede2;color:#262923;border:1px solid #e2dcd0}
-</style>
+.secondary{background:#f3ede2;color:#262923;border:1px solid #e2dcd0}`
+const CONSENT_STYLE_HASH = createHash('sha256').update(CONSENT_CSS).digest('base64')
+
+function consentHtml(body: string): string {
+  return `<!doctype html>
+<html lang="en-IN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Authorize MCP Client · Twiggy Genie</title>
+<style>${CONSENT_CSS}</style>
 </head>
 <body><main>${body}</main></body>
 </html>`
 }
 
-export function registerOAuth(app: Express) {
-  app.get('/.well-known/oauth-protected-resource', (_req, res) => {
+function setConsentCsp(res: express.Response, formOrigin?: string) {
+  const formAction = formOrigin ? `'self' ${formOrigin}` : `'self'`
+  res.set(
+    'Content-Security-Policy',
+    `default-src 'self'; script-src 'self'; style-src 'self' 'sha256-${CONSENT_STYLE_HASH}'; font-src 'self'; img-src 'self' data:; form-action ${formAction}; frame-ancestors 'none'`
+  )
+}
+
+export function registerOAuth(app: Express, corsOrigins: Set<string> = new Set()) {
+  const applyOAuthCors = (req: express.Request, res: express.Response, methods: string) => {
+    const from = req.get('Origin')
+    if (from) {
+      if (!corsOrigins.has(from)) throw new Fault('INVALID_ORIGIN', 403)
+      res.vary('Origin')
+      res.set({
+        'Access-Control-Allow-Origin': from,
+        'Access-Control-Allow-Methods': methods,
+        'Access-Control-Allow-Headers': 'Content-Type, Authorization, Accept',
+      })
+    }
+    if (req.method === 'OPTIONS') {
+      res.status(204).end()
+      return true
+    }
+    return false
+  }
+
+  for (const [path, methods] of [
+    ['/.well-known/oauth-protected-resource', 'GET, OPTIONS'],
+    ['/.well-known/oauth-authorization-server', 'GET, OPTIONS'],
+    ['/oauth/register', 'POST, OPTIONS'],
+    ['/oauth/token', 'POST, OPTIONS'],
+  ] as const) {
+    app.options(path, (req, res) => {
+      applyOAuthCors(req, res, methods)
+    })
+  }
+
+  app.get('/.well-known/oauth-protected-resource', (req, res) => {
+    if (applyOAuthCors(req, res, 'GET, OPTIONS')) return
     res.json({
       resource: origin + '/mcp',
       authorization_servers: [origin],
@@ -110,7 +149,8 @@ export function registerOAuth(app: Express) {
     })
   })
 
-  app.get('/.well-known/oauth-authorization-server', (_req, res) => {
+  app.get('/.well-known/oauth-authorization-server', (req, res) => {
+    if (applyOAuthCors(req, res, 'GET, OPTIONS')) return
     res.json({
       issuer: origin,
       authorization_endpoint: origin + '/oauth/authorize',
@@ -125,6 +165,7 @@ export function registerOAuth(app: Express) {
   })
 
   app.post('/oauth/register', limit(20), async (req, res) => {
+    if (applyOAuthCors(req, res, 'POST, OPTIONS')) return
     if (!req.is('application/json')) throw new Fault('JSON_REQUIRED', 415)
     const parsed = registerSchema.parse(req.body)
     if (!parsed.redirect_uris.every(isAllowedRedirectUri)) {
@@ -147,6 +188,7 @@ export function registerOAuth(app: Express) {
   app.get('/oauth/authorize', limit(40), async (req, res) => {
     const parsed = authorizeQuerySchema.safeParse(req.query)
     if (!parsed.success) {
+      setConsentCsp(res)
       res.status(400).send(consentHtml('<h1>Invalid request</h1><p>Check client_id, redirect_uri, response_type=code, and S256 code_challenge.</p>'))
       return
     }
@@ -156,6 +198,7 @@ export function registerOAuth(app: Express) {
       [q.client_id]
     )
     if (!client || !client.redirect_uris.includes(q.redirect_uri)) {
+      setConsentCsp(res)
       res.status(400).send(consentHtml('<h1>Unknown client or redirect URI</h1><p>Register this client before starting authorization.</p>'))
       return
     }
@@ -165,6 +208,7 @@ export function registerOAuth(app: Express) {
       const actor = await authenticate(session, ['web'])
       userId = actor.user_id
     } catch {
+      setConsentCsp(res)
       res.status(401).send(
         consentHtml(
           `<h1>Sign in required</h1><p>Sign in to Twiggy Genie first, then retry authorizing <strong>${escapeHtml(client.client_name)}</strong>.</p><div class="row"><a class="btn primary" href="/">Open Twiggy Genie</a></div>`
@@ -174,11 +218,12 @@ export function registerOAuth(app: Express) {
     }
     const profile = await getProfile(userId)
     const scope = normalizeScope(q.scope)
-    const csrf = signCsrf(tokenDigest(session!), q.client_id, q.redirect_uri, q.code_challenge)
+    const csrf = signCsrf(tokenDigest(session!), q.client_id, q.redirect_uri, q.code_challenge, scope)
+    setConsentCsp(res, new URL(q.redirect_uri).origin)
     res.set('Content-Type', 'text/html; charset=utf-8').send(
       consentHtml(`
         <h1>Connect ${escapeHtml(client.client_name)}</h1>
-        <p>This MCP assistant requests access to browse menus, manage your cart, and submit simulated orders using your server-enforced profile guardrails.</p>
+        <p>This MCP assistant requests access to browse menus, manage your cart, and place orders using your server-enforced profile guardrails.</p>
         <div class="box">
           <strong>Protected profile (${escapeHtml(String(profile.city))})</strong><br/>
           Diet: ${escapeHtml(String(profile.diet))} · Budget: ₹${escapeHtml(String(profile.budget))}<br/>
@@ -217,9 +262,10 @@ export function registerOAuth(app: Express) {
       return
     }
     const f = body.data
+    const scope = normalizeScope(f.scope)
     const session = parseCookie(req.headers.cookie ?? '').twiggy_session
     const actor = await authenticate(session, ['web'])
-    const expectedCsrf = signCsrf(tokenDigest(session!), f.client_id, f.redirect_uri, f.code_challenge)
+    const expectedCsrf = signCsrf(tokenDigest(session!), f.client_id, f.redirect_uri, f.code_challenge, scope)
     if (!verifyCsrf(f.csrf, expectedCsrf)) {
       res.status(403).json({ error: 'invalid_csrf' })
       return
@@ -240,7 +286,6 @@ export function registerOAuth(app: Express) {
       return
     }
     const code = randomBytes(32).toString('base64url')
-    const scope = normalizeScope(f.scope)
     await pool.query(
       `INSERT INTO oauth_codes(code_hash, user_id, parent_session_hash, client_id, redirect_uri, code_challenge, scope, expires_at)
        VALUES ($1, $2, $3, $4, $5, $6, $7, clock_timestamp() + interval '5 minutes')`,
@@ -251,6 +296,7 @@ export function registerOAuth(app: Express) {
   })
 
   app.post('/oauth/token', limit(30), express.urlencoded({ extended: false, limit: '8kb' }), async (req, res) => {
+    if (applyOAuthCors(req, res, 'POST, OPTIONS')) return
     const parsed = tokenBodySchema.safeParse(req.body)
     if (!parsed.success) {
       res.status(400).json({ error: 'invalid_request' })
@@ -287,7 +333,7 @@ export function registerOAuth(app: Express) {
       res.status(400).json({ error: 'invalid_grant' })
       return
     }
-    const accessToken = await issueWithParentHash(grant.user_id, 'assistant', grant.parent_session_hash)
+    const accessToken = await issueWithParentHash(grant.user_id, 'assistant', grant.parent_session_hash, grant.scope)
     res.set('Cache-Control', 'no-store').json({
       access_token: accessToken,
       token_type: 'Bearer',

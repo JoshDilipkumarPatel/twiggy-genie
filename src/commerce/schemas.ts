@@ -45,7 +45,7 @@ export const inputs = {
   add_to_cart: z.strictObject({
     ...constraints,
     dish_id: text.optional().describe('Required except for clear or a batch addition'),
-    items: z.array(z.strictObject({dish_id:text,quantity:z.int().min(1).max(20)})).min(1).max(8).optional()
+    items: z.array(z.strictObject({dish_id:text,quantity:z.int().min(1).max(20)})).min(1).max(25).optional()
       .describe('Atomic additions. Use instead of dish_id and quantity, with the current expected_cart_version.'),
     operation: z.enum(['add', 'set', 'remove', 'swap', 'switch', 'clear']).optional(),
     allow_split: z.boolean().optional().describe('Keep existing items when adding another restaurant. Each restaurant adds a separate ₹20 delivery.'),

@@ -75,6 +75,16 @@ export async function lockCart(db: PoolClient, userId: string) {
   const profile = profiles.find(p => p.user_id === userId)
   if (!profile) throw new Fault('UNAUTHORIZED', 401)
   const contributors = profiles.filter(p => p.user_id !== userId)
+  // A group addition may have committed while we waited for the owner lock.
+  // Don't quote using a stale contributor set or take new locks out of order.
+  const members = await db.query<{ contributor_id: string }>(
+    `SELECT DISTINCT contributor_id FROM group_contributions
+      WHERE owner_id=$1 AND contributor_id<>$1 ORDER BY contributor_id`, [userId]
+  )
+  if (members.rows.length !== contributors.length ||
+      members.rows.some((row,i) => row.contributor_id !== contributors[i].user_id)) {
+    throw new Fault('CART_CHANGED', 409)
+  }
   await db.query('INSERT INTO carts(user_id) VALUES($1) ON CONFLICT DO NOTHING', [userId])
   const state = (
     await db.query<State>('SELECT * FROM carts WHERE user_id = $1 FOR UPDATE', [userId])
@@ -94,7 +104,7 @@ export async function lockCart(db: PoolClient, userId: string) {
 }
 export type Context = Awaited<ReturnType<typeof lockCart>>
 
-function effectiveLimits(state: State, contributors: Profile[]) {
+export function effectiveLimits(state: State, contributors: Profile[]) {
   let limits = {
     max_total_paise: state.max_total_paise,
     max_eta_minutes: state.max_eta_minutes,
@@ -250,6 +260,7 @@ export async function reset(ctx: Context) {
     exclude_allergens: [],
   }
   ctx.quantities.clear()
+  ctx.contributors = []
   await ctx.db.query('DELETE FROM group_contributions WHERE owner_id = $1', [ctx.profile.user_id])
   return save(ctx, await quote(ctx))
 }
@@ -307,7 +318,11 @@ export async function editCart(ctx: Context, input: Edit) {
         (input.operation && input.operation !== 'add')) throw new Fault('INVALID_ARGUMENTS')
     for (const line of input.items) applyEdit(ctx.quantities, line)
   } else applyEdit(ctx.quantities, input)
-  if (input.operation === 'switch') await db.query('DELETE FROM group_links WHERE owner_id=$1',[user_id])
+  if (input.operation === 'switch') {
+    await db.query('DELETE FROM group_links WHERE owner_id=$1', [user_id])
+    await db.query('DELETE FROM group_contributions WHERE owner_id=$1', [user_id])
+    ctx.contributors = []
+  }
   if (input.operation === 'clear' || (input.operation === 'remove' && ctx.quantities.size === 0)) {
     // Clearing/emptying a cart releases ephemeral cart-only request caps so MCP clients cannot deadlock;
     // profile diet, profile allergens, and profile budget remain enforced on every subsequent call.
@@ -318,7 +333,18 @@ export async function editCart(ctx: Context, input: Edit) {
       diet: null,
       exclude_allergens: [],
     }
+    ctx.contributors = []
   } else {
+    if ((input.operation === 'remove' || input.operation === 'swap') && ctx.contributors.length > 0) {
+      const remaining = [...ctx.quantities.keys()]
+      const { rows: stillActive } = await db.query<{ contributor_id: string }>(
+        `SELECT DISTINCT contributor_id FROM group_contributions
+          WHERE owner_id = $1 AND dish_id = ANY($2::text[])`,
+        [user_id, remaining]
+      )
+      const activeIds = new Set(stillActive.map(r => r.contributor_id))
+      ctx.contributors = ctx.contributors.filter(p => activeIds.has(p.user_id))
+    }
     ctx.state = {
       ...narrow(state, input, input.max_total, input.max_total_inr),
       cart_version: state.cart_version + 1,

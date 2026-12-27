@@ -1,5 +1,5 @@
 .composer { flex-wrap: wrap; }
-.composer .call-voice { color: var(--brand-dark); background: #fceddf; border-radius: 50%; }
+.composer .icon.call-voice { color: var(--brand-dark); background: #fceddf; border-radius: 50%; }
 .voice-panel { order: -1; flex: 0 0 100%; min-width: 0; padding: 4px 6px 12px; border-bottom: 1px solid var(--line); }
 .voice-heading, .voice-heading strong, .voice-end { display: flex; align-items: center; gap: 8px; }
 .voice-heading { justify-content: space-between; font-size: 14px; color: var(--brand-dark); }

@@ -25,7 +25,8 @@ export type Limits = {
 }
 export type State = Limits & { cart_version: number, kitchen_note?: string | null }
 type Row = Omit<Dish, 'eta_minutes' | 'price_inr' | 'total_paise' | 'total_inr'> &
-  Pick<Restaurant, 'restaurant_id' | 'city' | 'latitude' | 'longitude' | 'is_open' | 'cuisines'> & {
+  Pick<Restaurant, 'restaurant_id' | 'latitude' | 'longitude' | 'is_open' | 'cuisines'> & {
+    city: Restaurant['city'] | 'Delhi'
     restaurant_name: string
     restaurant_rating: number
     available: boolean
@@ -239,7 +240,7 @@ function diagnose(rows: Row[], profile: Profile, limits: Limits, input: Filters,
 export async function discover(
   client: Pick<PoolClient, 'query'>,
   profile: Profile,
-  state: State,
+  state: Limits,
   input: Filters,
   restaurantId?: string,
   fullMenus = false

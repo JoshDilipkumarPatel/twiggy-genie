@@ -243,7 +243,7 @@ export function Voice(props: Props) {
   // Sentence-buffered incremental TTS while NVIDIA NIM tokens stream live.
   useEffect(() => {
     if (phase !== 'thinking' || !props.streamingReply || !window.speechSynthesis) return
-    if (current.current.pending?.kind === 'place' || /^(?:These deliveries|Alag deliveries|Review \d+ ×)/.test(props.streamingReply)) return
+    if (current.current.pending?.kind === 'place' || /^(?:These deliveries|Alag deliveries|Review )/.test(props.streamingReply)) return
     const unseen = props.streamingReply.slice(spokenCursor.current)
     const boundary = /([.!?]\s+)/.exec(unseen)
     if (!boundary || boundary.index < 12) return
@@ -255,11 +255,19 @@ export function Voice(props: Props) {
     if (!queueSpeaking.current) drainQueue()
   }, [phase, props.streamingReply])
 
-  function drainQueue() {
+  function finishSpeaking(id: number) {
+    if (generation.current !== id) return
+    clearTtsTimers()
+    if (document.querySelector('dialog[open]')) return stop()
+    window.setTimeout(() => { if (generation.current === id) listen() }, 350)
+  }
+
+  function drainQueue(onComplete?: () => void) {
     if (!window.speechSynthesis || !window.SpeechSynthesisUtterance) return
     const next = spokenQueue.current.shift()
     if (!next) {
       queueSpeaking.current = false
+      onComplete?.()
       return
     }
     queueSpeaking.current = true
@@ -268,29 +276,31 @@ export function Voice(props: Props) {
     line.lang = 'en-IN'
     line.onend = () => {
       if (generation.current !== id) return
-      drainQueue()
+      drainQueue(onComplete)
     }
     line.onerror = () => {
       if (generation.current !== id) return
       queueSpeaking.current = false
       spokenQueue.current = []
+      onComplete?.()
     }
     window.speechSynthesis.speak(line)
   }
 
   function speak(words: string) {
     if (!window.speechSynthesis || !window.SpeechSynthesisUtterance) return stop('Read-aloud is unavailable. Your reply is in the chat.')
+    const rec = active.current
+    active.current = null
+    if (rec) {
+      rec.onresult = rec.onend = rec.onerror = null
+      rec.abort()
+    }
     clearTtsTimers()
     spokenQueue.current = []
     queueSpeaking.current = false
     window.speechSynthesis.cancel()
     const id = generation.current
-    const finish = () => {
-      if (generation.current !== id) return
-      clearTtsTimers()
-      if (document.querySelector('dialog[open]')) return stop()
-      window.setTimeout(() => { if (generation.current === id) listen() }, 350)
-    }
+    const finish = () => finishSpeaking(id)
     const line = new SpeechSynthesisUtterance(cleanSpeech(words))
     line.lang = 'en-IN'
     line.onend = finish
@@ -413,8 +423,23 @@ export function Voice(props: Props) {
         } else if (spokenCursor.current > 0) {
           const tail = response.slice(spokenCursor.current).trim()
           const extra = tail + (p ? (tail ? ' ' : '') + 'For voice approval say ' + cue + '.' : '')
-          if (extra) speak(extra)
-          else listen()
+          if (queueSpeaking.current) {
+            if (extra) spokenQueue.current.push(extra)
+            setPhase('speaking')
+            setTranscript(response)
+            const done = () => finishSpeaking(id)
+            ttsWatchdog.current = window.setTimeout(done, 30000)
+            const poll = () => {
+              if (generation.current !== id) return
+              if (!queueSpeaking.current && !spokenQueue.current.length) done()
+              else window.setTimeout(poll, 120)
+            }
+            poll()
+          } else if (extra) {
+            speak(extra)
+          } else {
+            listen()
+          }
         } else {
           speak(response + (p ? ' For voice approval say ' + cue + '.' : ''))
         }
@@ -477,10 +502,17 @@ export function Voice(props: Props) {
             disabled={props.busy}
             onClick={() => {
               silence()
+              const id = generation.current
               setPhase('thinking')
               void current.current.send({ action: 'confirm', pending_id: pending.id }).then(response => {
-                if (response) speak(response)
-                else stop()
+                if (generation.current !== id) return
+                if (!response) return stop()
+                window.setTimeout(() => {
+                  if (generation.current !== id) return
+                  const next = current.current.pending
+                  const cue = approvalPhrase(next)
+                  speak(response + (next ? ' For voice approval say ' + cue + '.' : ''))
+                }, 120)
               })
             }}
           >
@@ -492,8 +524,10 @@ export function Voice(props: Props) {
             disabled={props.busy}
             onClick={() => {
               silence()
+              const id = generation.current
               setPhase('thinking')
               void current.current.send({ action: 'decline', pending_id: pending.id }).then(response => {
+                if (generation.current !== id) return
                 if (response) speak(response)
                 else stop()
               })

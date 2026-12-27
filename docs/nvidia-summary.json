@@ -38,12 +38,14 @@
   "catalog_infeasible_count": 6,
   "multi_turn_recovery": {
     "assessed": 6,
-    "resolved": 6,
-    "approved": 5,
+    "resolved": 5,
+    "approved": 4,
     "declined": 1,
-    "failed_ids": [],
-    "tools": 53,
-    "turns": 27,
+    "failed_ids": [
+      29
+    ],
+    "tools": 46,
+    "turns": 25,
     "cases": [
       {
         "id": 5,
@@ -67,8 +69,8 @@
       },
       {
         "id": 29,
-        "resolution": "approved",
-        "total_inr": 204
+        "resolution": "failed",
+        "total_inr": null
       },
       {
         "id": 34,
@@ -76,7 +78,7 @@
         "total_inr": null
       }
     ],
-    "cost_usd": 0
+    "cost_usd": null
   },
   "recovery_checks": {
     "assessed": 6,
@@ -134,7 +136,7 @@
     }
   },
   "total_tools": 147,
-  "avg_tools": 3.67,
+  "avg_tools": 3.675,
   "p50_tools": 3,
   "p95_tools": 6,
   "tools_by_name": {
@@ -146,20 +148,23 @@
     "place_order": 5
   },
   "llm_calls": 85,
-  "prompt_tokens": 43868,
+  "prompt_tokens": 43884,
   "completion_tokens": 2868,
   "cached_tokens": 0,
-  "avg_latency_ms": 2550.28,
-  "p50_latency_ms": 1144,
-  "p95_latency_ms": 7721,
-  "cost_usd": 0,
+  "avg_latency_ms": 3335.93,
+  "p50_latency_ms": 2305,
+  "p95_latency_ms": 8739,
+  "avg_agent_latency_ms": 3184.78,
+  "p50_agent_latency_ms": 2219,
+  "p95_agent_latency_ms": 8618,
+  "cost_usd": null,
   "utf8_clean": true,
   "default_budget_inr": 500,
   "supplemental_summary": {
-    "count": 9,
-    "passed": 9,
+    "count": 14,
+    "passed": 14,
     "violating": 0,
-    "cost_usd": 0
+    "cost_usd": null
   },
-  "method": "Each intent runs as a fresh member on test PostgreSQL through Genie and Streamable HTTP /mcp. Only confirmation scenarios simulate approval. Strict success retains unavailable requests as failures. The separate automated handling audit scans the catalog without the planner and checks replies, cart, choices and orders. Latency includes auditing, but agent tool counts exclude audit calls. Six scripted recovery replays and nine supplemental checks use fresh accounts outside the 40-intent scores, latency and tool counts."
+  "method": "Each intent runs as a fresh member on test PostgreSQL through Genie and Streamable HTTP /mcp. Only confirmation scenarios simulate approval. Strict success retains unavailable requests as failures. The separate automated handling audit scans the catalog without the planner and checks replies, cart, choices and orders. Total latency includes auditing; agent_latency_ms excludes audit calls, and agent tool counts exclude audit calls. Six scripted recovery replays and fourteen supplemental checks use fresh accounts outside the 40-intent scores, latency and tool counts."
 }

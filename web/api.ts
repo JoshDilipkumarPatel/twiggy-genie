@@ -94,6 +94,7 @@ const messages: Record<string, string> = {
   ADDRESS_NOT_FOUND: 'That saved address could not be found.',
   PREFERENCES_CHANGED: 'Another session changed your plan. Reload before saving.',
   DELIVERY_REQUIRED: 'This delivery is still in progress. Check its timeline.',
+  ORDER_NOT_FOUND: 'That order could not be found.',
   UNAUTHORIZED: 'Your session has expired. Please log in again.',
   INTERRUPTED: 'Connection interrupted. Check your cart and orders before trying again.',
 }

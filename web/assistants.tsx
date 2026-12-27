@@ -1,9 +1,9 @@
 import { useState } from 'react'
 import { Copy, Eye, EyeOff, KeyRound, Unplug } from 'lucide-react'
 import { Modal } from './account.tsx'
-import { api, explain } from './api.ts'
+import { api, explain, RequestError } from './api.ts'
 
-export function Assistants({ close }: { close: () => void }) {
+export function Assistants({ close, onUnauthorized }: { close: () => void; onUnauthorized?: () => void }) {
   const [token, setToken] = useState('')
   const [reveal, setReveal] = useState(false)
   const [working, setWorking] = useState(false)
@@ -23,7 +23,8 @@ export function Assistants({ close }: { close: () => void }) {
         setToken(result.token)
       }
     } catch (e) {
-      setNotice(explain(e))
+      if (e instanceof RequestError && e.code === 'UNAUTHORIZED') onUnauthorized?.()
+      else setNotice(explain(e))
     } finally {
       setWorking(false)
     }

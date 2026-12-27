@@ -1,4 +1,6 @@
 import { mealRoutes } from '../meals.ts'
+import { hybridEnabled } from './nvidia.ts'
+import { hasHostedQuotaConfig } from './quota.ts'
 import { Router } from 'express'
 import express from 'express'
 import { z } from 'zod'
@@ -118,6 +120,11 @@ export function genieRoutes() {
   router.get('/observability', (_req, res) => {
     res.json({
       ...getObservabilitySnapshot(res.locals.userId),
+      planner: hybridEnabled() && process.env.NVIDIA_API_KEY && hasHostedQuotaConfig()
+        ? 'NVIDIA hybrid'
+        : hybridEnabled()
+          ? 'NVIDIA hybrid (offline fallback)'
+          : process.env.GENIE_PROVIDER ?? 'offline',
       mcp_url: origin + '/mcp',
       oauth_discovery_url: origin + '/.well-known/oauth-protected-resource',
     })
@@ -255,7 +262,7 @@ export function genieRoutes() {
     const cart = await lockUser(res.locals.userId, async () => {
       const current = await withGenieTools(res.locals.userId, res.locals.session, call => call('view_cart', {}))
       return withGenieTools(res.locals.userId, res.locals.session, call => call('add_to_cart', {
-        items: rows.slice(0, 8).map(r => ({ dish_id: r.dish_id, quantity: Math.min(20, Math.max(1, Number(r.quantity))) })),
+        items: rows.map(({ dish_id, quantity }) => ({ dish_id, quantity })),
         allow_split: true,
         expected_cart_version: current.cart_version,
       }))

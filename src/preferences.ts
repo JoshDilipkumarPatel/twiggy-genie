@@ -1,5 +1,5 @@
 import { z } from 'zod'
-import { getProfile, updateProfile } from './accounts.ts'
+import { city as citySchema, getProfile, updateProfile } from './accounts.ts'
 import { cities } from './data/config.ts'
 import { pool } from './db.ts'
 import { Fault } from './errors.ts'
@@ -51,8 +51,7 @@ export type UserPreferences = {
 }
 
 function validateCityCoords(entry: SavedAddress): SavedAddress {
-  const canonical = Object.keys(cities).find(c => c.toLowerCase() === entry.city.toLowerCase())
-  if (!canonical) throw new Fault('UNSUPPORTED_CITY')
+  const canonical = citySchema.parse(entry.city)
   const [lat, lon] = cities[canonical]
   if (Math.abs(entry.latitude - lat) > 0.5 || Math.abs(entry.longitude - lon) > 0.5) {
     throw new Fault('OUTSIDE_CITY')
@@ -102,7 +101,7 @@ function defaultAddresses(current: { city: string; address: string; latitude: nu
       id: 'work',
       label: 'Work',
       city: current.city,
-      address: `Tech Park, ${current.city} (fictional)`,
+      address: `Tech Park, ${current.city}`,
       latitude: Number((lat + 0.006).toFixed(5)),
       longitude: Number((lon + 0.005).toFixed(5)),
     },
@@ -170,22 +169,59 @@ export const applyPreferenceSchema = z.strictObject({
 
 export async function syncPersonalPreset(
   userId: string,
-  profile: { diet: string; allergens: string[]; budget: number }
+  profile: {
+    city: string
+    address: string
+    latitude: number
+    longitude: number
+    diet: string
+    allergens: string[]
+    budget: number
+  }
 ) {
-  const { rows: [row] } = await pool.query<{ saved_profiles: SavedProfile[] }>(
-    'SELECT saved_profiles FROM user_preferences WHERE user_id = $1',
+  const { rows: [row] } = await pool.query<{
+    saved_profiles: SavedProfile[]
+    saved_addresses: SavedAddress[]
+  }>(
+    'SELECT saved_profiles, saved_addresses FROM user_preferences WHERE user_id = $1',
     [userId]
   )
-  if (!row?.saved_profiles?.length) return
+  if (!row) return
   const safeDiet = (['jain', 'veg', 'eggetarian', 'nonveg'].includes(profile.diet) ? profile.diet : 'veg') as SavedProfile['diet']
-  const updated = row.saved_profiles.map(p =>
+  const updatedProfiles = (row.saved_profiles ?? []).map(p =>
     p.id === 'just-me'
       ? { ...p, diet: safeDiet, allergens: normalizeAllergens(profile.allergens), budget: profile.budget }
       : p
   )
+  const [cityLat, cityLon] = cities[profile.city] ?? [profile.latitude, profile.longitude]
+  const updatedAddresses = (row.saved_addresses ?? []).map(a => {
+    if (a.id === 'home') {
+      return {
+        ...a,
+        city: profile.city,
+        address: profile.address,
+        latitude: profile.latitude,
+        longitude: profile.longitude,
+      }
+    }
+    if (
+      a.id === 'work' &&
+      a.city !== profile.city &&
+      /^Tech Park, .+?(?: \(fictional\))?$/.test(a.address)
+    ) {
+      return {
+        ...a,
+        city: profile.city,
+        address: `Tech Park, ${profile.city}`,
+        latitude: Number((cityLat + 0.006).toFixed(5)),
+        longitude: Number((cityLon + 0.005).toFixed(5)),
+      }
+    }
+    return a
+  })
   await pool.query(
-    'UPDATE user_preferences SET saved_profiles = $2::jsonb, updated_at = now() WHERE user_id = $1',
-    [userId, JSON.stringify(updated)]
+    'UPDATE user_preferences SET saved_profiles = $2::jsonb, saved_addresses = $3::jsonb, updated_at = now() WHERE user_id = $1',
+    [userId, JSON.stringify(updatedProfiles), JSON.stringify(updatedAddresses)]
   )
 }
 

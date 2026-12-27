@@ -1,25 +1,31 @@
 import assert from 'node:assert/strict'
+import { spawnSync } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
-import { chromium } from 'playwright'
+import { chromium, type Browser, type Page } from 'playwright'
 import { mkdirSync } from 'node:fs'
 
 Object.assign(process.env,{NODE_ENV:'test',TWIGGY_DATASET:'official',GENIE_PROVIDER:'offline',PORT:'4352'})
+const setup=spawnSync(process.execPath,['src/setup.ts','--test'],{env:process.env,stdio:'inherit',windowsHide:true})
+if(setup.status!==0)process.exit(setup.status??1)
 const { startServer } = await import('../src/server.ts')
 const { pool } = await import('../src/db.ts')
-const server=await startServer()
 const base='http://127.0.0.1:4352'
-const browser=await chromium.launch({channel:'chrome'})
-const page=await browser.newPage({viewport:{width:1390,height:900}})
 const errors:string[]=[]
-page.on('pageerror',e=>errors.push(e.message))
-page.setDefaultTimeout(22000)
 mkdirSync('test-results',{recursive:true})
 const email=randomUUID()+'@twiggy.test'
 const guestEmail=randomUUID()+'@twiggy.test'
 const headers={Origin:base,'X-Twiggy-Request':'1'}
-const shot=(name:string)=>page.screenshot({path:'test-results/delivery-'+name+'.png'})
-const button=(name:string)=>page.getByRole('button',{name,exact:true})
+let server:Awaited<ReturnType<typeof startServer>>|undefined
+let browser:Browser|undefined
+let page:Page|undefined
+const shot=(name:string)=>page!.screenshot({path:'test-results/delivery-'+name+'.png'})
+const button=(name:string)=>page!.getByRole('button',{name,exact:true})
 try {
+  server=await startServer()
+  browser=await chromium.launch({channel:'chrome'})
+  page=await browser.newPage({viewport:{width:1390,height:900}})
+  page.on('pageerror',e=>errors.push(e.message))
+  page.setDefaultTimeout(22000)
   await page.goto(base)
   await button('Create account').click()
   await page.locator('input[name=email]').fill(email)
@@ -125,11 +131,11 @@ try {
   assert.deepEqual(errors,[])
   console.log('Verified saved addresses, Browse quantities and removal, order lines, five live stages, reload, mobile and allergy-filtered sharing.')
 } catch(error) {
-  await shot('failure')
+  if(page)await shot('failure').catch(()=>{})
   throw error
 } finally {
-  await browser.close()
+  await browser?.close()
   await pool.query('DELETE FROM users WHERE email IN ($1,$2)',[email,guestEmail]).catch(()=>{})
-  await server[Symbol.asyncDispose]()
+  await server?.[Symbol.asyncDispose]()
   await pool.end()
 }

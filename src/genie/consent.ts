@@ -1,0 +1,20 @@
+import type { Pending } from './state.ts'
+
+const general = new Set(['yes', 'yes please', 'confirm', 'proceed', 'go ahead', 'haan', 'haan ji'])
+const specific = new Map<string, Pending['kind']>([
+  ['confirm order', 'place'], ['place the order', 'place'], ['yes place order', 'place'],
+  ['haan order place karo', 'place'],
+  ['yes confirm again', 'second'], ['confirm again', 'second'], ['haan dobara confirm', 'second'],
+  ['yes cancel order', 'cancel'], ['confirm cancellation', 'cancel'], ['haan order cancel karo', 'cancel'],
+])
+
+// A matching review ID is necessary but insufficient. Never interpret an
+// explicit cancellation as consent to buy (or the reverse), even with "yes".
+export function textConsent(text: string, kind?: Pending['kind']) {
+  const phrase = text.normalize('NFKC').trim().toLowerCase().replace(/[.!]+$/, '')
+    .replace(/^(yes|haan),\s*/, '$1 ').replace(/\s+/g, ' ')
+  const action = specific.get(phrase.replace(/\?+$/, ''))
+  if (!action && !general.has(phrase.replace(/\?+$/, ''))) return 'none'
+  if (phrase.endsWith('?') || (action && action !== kind)) return 'mismatch'
+  return 'approve'
+}

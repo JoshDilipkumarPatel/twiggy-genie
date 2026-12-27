@@ -4,6 +4,11 @@ import { setTimeout as wait } from 'node:timers/promises'
 import { catalogOrigin } from './data/config.ts'
 
 const testing = process.env.NODE_ENV === 'test'
+// Test runs must never seed or mutate the developer's deployment database.
+export const databaseUrl = testing ? process.env.TWIGGY_TEST_DATABASE_URL : process.env.DATABASE_URL
+if (testing && databaseUrl && databaseUrl === process.env.DATABASE_URL) {
+  throw Error('TWIGGY_TEST_DATABASE_URL must identify a dedicated test database')
+}
 const demo = process.env.TWIGGY_DEMO_DB === '1' && !testing && catalogOrigin === 'official'
 const demoName = process.env.TWIGGY_RELEASE_DEMO === '1' ? 'twiggy-genie-release-demo-v2' : 'twiggy-genie-demo-official-v1'
 const name = demo ? demoName : catalogOrigin === 'official' ? (testing ? 'twiggy-genie-test-official-v1' : 'twiggy-genie-dev-official-v1') : 'twiggy-genie-test-v1'
@@ -39,6 +44,7 @@ export async function provision() {
     }
   }
   const sql = `
+    SELECT pg_advisory_xact_lock(5642980);
     DO $setup$
     DECLARE pwd text;
     BEGIN
@@ -55,6 +61,9 @@ export async function provision() {
 
 export function localConfig() {
   checkContainer()
+  if (docker('inspect', '--format', '{{.State.Running}}', name) !== 'true') {
+    throw Error('Local PostgreSQL container (' + name + ') is stopped. Run npm run setup first.')
+  }
   const endpoint = docker('port', name, '5432/tcp')
   if (!/^127\.0\.0\.1:\d+$/.test(endpoint)) throw Error('Expected a loopback-only database.')
   return { host: '127.0.0.1', port: Number(endpoint.split(':')[1]), database: 'twiggy',

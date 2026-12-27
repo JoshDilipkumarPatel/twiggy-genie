@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs'
 import pg from 'pg'
-import { localConfig } from './local-db.ts'
+import { databaseUrl, localConfig } from './local-db.ts'
 
 const ALLOWED_QUERY_PARAMS = new Set([
   'sslmode',
@@ -65,7 +65,6 @@ export function parseDatabaseConfig(databaseUrl: string) {
   }
 }
 
-const databaseUrl = process.env.DATABASE_URL
 if (process.env.NODE_ENV === 'production' && !databaseUrl) {
   throw Error('Production requires DATABASE_URL')
 }

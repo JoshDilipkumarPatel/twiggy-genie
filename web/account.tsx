@@ -98,7 +98,7 @@ function profileFrom(data: FormData): Profile {
 const demoPresets = [
   { label: 'Bengaluru · Veg · Peanut', detail: '₹500 budget', city: 'Bengaluru', diet: 'veg', allergens: ['peanut'], budget: 500 },
   { label: 'Bengaluru · High-value', detail: '₹3,000 budget', city: 'Bengaluru', diet: 'veg', allergens: ['peanut'], budget: 3000 },
-  { label: 'Delhi · Non-veg', detail: '₹500 · recovery', city: 'Delhi', diet: 'nonveg', allergens: [], budget: 500 },
+  { label: 'Delhi · Non-veg', detail: '₹500 budget', city: 'Delhi', diet: 'nonveg', allergens: [], budget: 500 },
   { label: 'Mumbai · Jain · Tree nut', detail: '₹500 budget', city: 'Mumbai', diet: 'jain', allergens: ['tree_nut'], budget: 500 },
 ]
 
@@ -121,7 +121,7 @@ export function Access({cities, enter, notice}: { cities: Cities, enter: (p: Pro
         password,
         profile: {
           city: preset.city,
-          address: '12, Mango Lane (fictional)',
+          address: '12, Mango Lane',
           latitude: Number((lat + 0.0002).toFixed(5)),
           longitude: Number((lon - 0.0002).toFixed(5)),
           diet: preset.diet,

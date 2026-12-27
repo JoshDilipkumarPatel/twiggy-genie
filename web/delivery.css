@@ -58,8 +58,10 @@
   .delivery-details{margin:0 12px}
 }
 @media(max-width:545px){
-  .workspace-header>div:first-child{display:none}
-  .workspace-header .header-actions{width:100%;justify-content:space-between}
+  .workspace-header{gap:8px;padding:0 10px}
+  .workspace-header>div:first-child{min-width:0}
+  .workspace-header .header-title h1{font-size:15px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:34vw}
+  .workspace-header .header-actions{gap:4px;flex-shrink:0}
   .kitchen-card header{flex-wrap:wrap}
   .browse-head h1{font-size:23px}
   .browse-controls select{min-width:0}

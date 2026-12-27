@@ -6,6 +6,7 @@ import { cleanup } from './accounts.ts'
 import { advanceOrders } from './commerce/index.ts'
 import { catalogOrigin } from './data/config.ts'
 import { pool } from './db.ts'
+import { databaseReady } from './readiness.ts'
 import { genieRoutes } from './genie/routes.ts'
 import { registerMcp } from './mcp.ts'
 import { renderPrometheusMetrics } from './metrics.ts'
@@ -31,11 +32,8 @@ export async function startServer(reserved?: Server) {
     res.json({ status: 'ok' })
   })
   app.get('/ready', async (_req, res) => {
-    const { rowCount } = await pool.query(
-      'SELECT 1 FROM fixture_version WHERE origin = $1 AND (SELECT count(*) FROM restaurants) = 120 AND (SELECT count(*) FROM dishes) = 3000',
-      [catalogOrigin]
-    )
-    res.status(rowCount ? 200 : 503).json({ ready: !!rowCount })
+    const ready = await databaseReady(pool)
+    res.status(ready ? 200 : 503).json({ ready, catalog:catalogOrigin })
   })
   app.get('/metrics', (_req, res) => {
     res.set('Content-Type', 'text/plain; version=0.0.4; charset=utf-8').send(renderPrometheusMetrics())
@@ -46,8 +44,6 @@ export async function startServer(reserved?: Server) {
   app.use('/api', web)
   app.use(express.static('dist'))
   app.use(errors)
-  const realtime = await startRealtimeListener()
-
   const external = process.env.TWIGGY_BIND_ALL === '1'
   if (external && process.env.NODE_ENV !== 'production') {
     throw Error('Public binding requires production configuration')
@@ -65,6 +61,7 @@ export async function startServer(reserved?: Server) {
   server.keepAliveTimeout = 65_000
   server.headersTimeout = 66_000
   server.requestTimeout = 30_000
+  const realtime = await startRealtimeListener()
 
   let busy = false
   const simulation = setInterval(async () => {

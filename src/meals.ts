@@ -2,10 +2,14 @@ import { Router } from 'express'
 import { z } from 'zod'
 import { pool, tx } from './db.ts'
 import { Fault } from './errors.ts'
-import { expectVersion, lockCart, quote, readContext } from './commerce/cart.ts'
+import { effectiveLimits, expectVersion, lockCart, quote, readContext } from './commerce/cart.ts'
 import { discover } from './commerce/catalog.ts'
 import { notifyGroupChange } from './commerce/groups.ts'
 import { limit } from './web-auth.ts'
+
+// Four simulated seconds per ETA minute, with the same one-second
+// scheduling allowance in the spending ledger and the credit decision.
+const onTime = "e.occurred_at <= o.placed_at + (o.eta_minutes * 4 + 1) * interval '1 second'"
 
 const line = z.strictObject({
   name: z.string().trim().min(1).max(100),
@@ -39,8 +43,8 @@ const feedback = z.strictObject({
 export function mealRoutes() {
   const router = Router()
   router.get('/menu', limit(30), async (_, res) => {
-    const { profile, state } = await readContext(res.locals.userId)
-    const menu = await discover(pool, profile, state, {limit:25}, undefined, true)
+    const { profile, state, contributors } = await readContext(res.locals.userId)
+    const menu = await discover(pool, profile, effectiveLimits(state, contributors), {limit:25}, undefined, true)
     res.json(menu)
   })
 
@@ -48,13 +52,13 @@ export function mealRoutes() {
     const user = res.locals.userId
     const {rows:[saved]} = await pool.query('SELECT version,preferences FROM meal_settings WHERE user_id=$1',[user])
     const {rows:reviews} = await pool.query(`
-      SELECT o.order_id, f.portion, f.stars, f.issue, f.credit_paise, EXISTS(SELECT 1 FROM delivery_photos p WHERE p.order_id=o.order_id) AS attached
-      FROM meal_feedback f JOIN orders o USING(order_id)
+      SELECT o.order_id, f.portion, f.stars, f.issue, COALESCE(f.credit_paise, 0) AS credit_paise, EXISTS(SELECT 1 FROM delivery_photos p WHERE p.order_id=o.order_id) AS attached
+      FROM orders o LEFT JOIN meal_feedback f USING(order_id)
       WHERE o.user_id=$1 ORDER BY o.placed_at DESC LIMIT 30`,[user])
     const {rows:ledger} = await pool.query(`
       SELECT o.order_id, o.restaurant_id, o.restaurant_name, o.status, o.placed_at, o.total_paise, o.fees_paise,
-        COALESCE(f.credit_paise,0) AS credit, f.stars,
-        EXTRACT(EPOCH FROM (e.occurred_at-o.placed_at)) <= o.eta_minutes*4 + 1 AS on_time,
+        COALESCE(f.credit_paise,0) AS credit, f.stars, f.portion, f.issue,
+        ${onTime} AS on_time,
         (SELECT sum(quantity) FROM order_items i WHERE i.order_id=o.order_id)::int AS units
       FROM orders o LEFT JOIN meal_feedback f USING(order_id)
       LEFT JOIN order_events e ON e.order_id=o.order_id AND e.status='DELIVERED'
@@ -104,10 +108,12 @@ export function mealRoutes() {
     const input=feedback.parse(req.body)
     const result=await tx(async db=>{
       const {rows:[order]}=await db.query(
-        'SELECT status, fees_paise FROM orders WHERE user_id=$1 AND order_id=$2 FOR UPDATE',[res.locals.userId,id])
+        `SELECT o.status, o.fees_paise, ${onTime} AS on_time
+         FROM orders o LEFT JOIN order_events e ON e.order_id=o.order_id AND e.status='DELIVERED'
+         WHERE o.user_id=$1 AND o.order_id=$2 FOR UPDATE OF o`,[res.locals.userId,id])
       if(!order) throw new Fault('ORDER_NOT_FOUND',404)
       if(order.status!=='DELIVERED') throw new Fault('DELIVERY_REQUIRED',409)
-      const credit=input.issue==='late' ? order.fees_paise : 0
+      const credit=input.issue==='late' && order.on_time===false ? order.fees_paise : 0
       const {rows:[row]}=await db.query(`
         INSERT INTO meal_feedback(order_id,portion,stars,issue,credit_paise) VALUES($1,$2,$3,$4,$5)
         ON CONFLICT(order_id) DO UPDATE SET
@@ -139,12 +145,16 @@ export function mealRoutes() {
         throw new Fault('INVALID_INPUT')
     }
     const owner=[id,res.locals.userId]
-    const result=photo===null
-      ?await pool.query('DELETE FROM delivery_photos p USING orders o WHERE p.order_id=o.order_id AND o.order_id=$1 AND o.user_id=$2',owner)
-      :await pool.query(`INSERT INTO delivery_photos(order_id,photo)
-        SELECT order_id,$3 FROM orders WHERE order_id=$1 AND user_id=$2 AND status='DELIVERED'
-        ON CONFLICT(order_id) DO UPDATE SET photo=excluded.photo`,[...owner,photo])
-    if(!result.rowCount)throw new Fault('ORDER_NOT_FOUND',404)
+    if(photo===null){
+      const result=await pool.query('DELETE FROM delivery_photos p USING orders o WHERE p.order_id=o.order_id AND o.order_id=$1 AND o.user_id=$2',owner)
+      if(!result.rowCount)throw new Fault('ORDER_NOT_FOUND',404)
+    }else{
+      const {rows:[order]}=await pool.query('SELECT status FROM orders WHERE order_id=$1 AND user_id=$2',owner)
+      if(!order)throw new Fault('ORDER_NOT_FOUND',404)
+      if(order.status!=='DELIVERED')throw new Fault('DELIVERY_REQUIRED',409)
+      await pool.query(`INSERT INTO delivery_photos(order_id,photo) VALUES($1,$2)
+        ON CONFLICT(order_id) DO UPDATE SET photo=excluded.photo`,[id,photo])
+    }
     res.status(204).end()
   })
   return router

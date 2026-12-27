@@ -4,7 +4,7 @@ import { Fault } from '../errors.ts'
 import type { CallTool } from '../mcp-client.ts'
 import { DELIVERY_FEE_PAISE } from '../policy-constants.ts'
 import { clean, readConstraints, readRequest, type Emit } from './planner.ts'
-import { nvidiaList } from './nvidia.ts'
+import { hybridEnabled, nvidiaList } from './nvidia.ts'
 import { SUGGESTION_TTL_MS, type Conversation, type DishCard, type QuickAction } from './state.ts'
 
 function matchesBranchName(name: string, requested: string) {
@@ -127,14 +127,14 @@ export async function prepareList(list:List, transcript:string, cart:Cart, call:
   let lines=list.lines
   // Inference is advisory. Validate every quantity and dish against independent
   // transcript boundaries. New spellings require clarification, never substitution.
-  const nvidia = process.env.GENIE_PROVIDER==='nvidia' || process.env.GENIE_PROVIDER==='nvidia-chat'
+  const nvidia = process.env.GENIE_PROVIDER==='nvidia' || hybridEnabled()
   const proposed = transcript.length>0 && nvidia && lines.length>1 && transcript.length<=220
     ? await nvidiaList(transcript,emit).catch(()=>undefined) : undefined
   const aligned=proposed?.length===lines.length && lines.every((l,i)=>l.quantity===proposed[i].quantity)
   if (aligned && proposed.every((item,i)=>spokenDish(item.dish)===lines[i].dish)) {
     lines=proposed.map((item,i)=>({...item,dish:spokenDish(item.dish),restaurant:lines[i].restaurant}))
     emit({type:'model_action',name:'extract_dishes',args:{items:lines}})
-  } else if (transcript && nvidia) {
+  } else if (transcript && nvidia && lines.length > 1 && transcript.length <= 220) {
     emit({type:'model_fallback',name:'extract_dishes'})
   }
   const options:Pick[][]=[]
@@ -210,11 +210,15 @@ export async function prepareList(list:List, transcript:string, cart:Cart, call:
     eta_minutes:p.dish.eta_minutes,
     index:idx+1,
   }))
+  // A shortcut that reconstructs only the dish names drops exclusions,
+  // restaurant names and budget. Only use simple retries for unfiltered lists.
+  const canRephrase = !same && !Object.keys(filters).length && !lines.some(l=>l.restaurant)
   const buildMissingActions=(canAddRest:boolean):QuickAction[]=>{
     const actions:QuickAction[]=[]
     if(canAddRest && eligible.length) {
       actions.push({label:'Add '+eligible.map(label).join(', '),send:'add the rest',kind:'primary'})
     }
+    if (!canRephrase) return actions
     const budgetRetry=missingMeta.find(m=>m.affordableQty>=1 && m.affordableQty<m.line.quantity)
     if(budgetRetry) {
       actions.push({
@@ -248,7 +252,8 @@ export async function prepareList(list:List, transcript:string, cart:Cart, call:
           return {
             preview,
             note:`Added ${addedText} to your cart. ${skippedNote}.`,
-            actions:buildMissingActions(false),
+            actions:canRephrase ? buildMissingActions(false)
+              : [{label:'Review cart',send:'review cart',kind:'secondary'}],
           }
         }
       }
@@ -272,11 +277,11 @@ export async function prepareList(list:List, transcript:string, cart:Cart, call:
   if(!plan) return {answer:'I couldn’t find every dish at one restaurant. Would you like to try a different list?'}
   if(plan.cost>cap) {
     const actions:QuickAction[]=[]
-    if(lines.some(l=>l.quantity>1)) {
+    if(canRephrase && lines.some(l=>l.quantity>1)) {
       const reduced=lines.map(l=>`1 ${l.dish}`).join(' and ')
       actions.push({label:'Try 1 of each',send:`order ${reduced}`,kind:'primary'})
     }
-    actions.push({label:`Just 1 × ${lines[0].dish}`,send:`order 1 ${lines[0].dish}`})
+    if (canRephrase) actions.push({label:`Just 1 × ${lines[0].dish}`,send:`order 1 ${lines[0].dish}`})
     return {
       answer:'With delivery, the lowest total I found is '+price(plan.cost)+'. Your limit is '+price(cap)+'. Nothing was added. Could you try smaller quantities?',
       actions,
@@ -289,8 +294,9 @@ export async function prepareList(list:List, transcript:string, cart:Cart, call:
   if(suggest) {
     const summary=plan.picks.map(p=>p.quantity+' × '+p.dish.name+' ('+(restaurantNames.get(p.id) ?? p.id)+')').join(', ')
     return {
-      answer:'I found '+summary+'. Your cart would total '+price(plan.cost)+' including delivery, ~'+plan.eta+' min. Nothing was added. Tap below or say “order” followed by the dishes to review them.',
-      actions:[{label:'Order these',send:'order '+lines.map(l=>`${l.quantity} ${l.dish}`).join(' and '),kind:'primary'}],
+      answer:'I found '+summary+'. Your cart would total '+price(plan.cost)+' including delivery, ~'+plan.eta+' min. Nothing was added. Tap below or say “order these” to review them.',
+      actions:[{label:'Order these',send:'order these',kind:'primary'}],
+      remaining:{lines,filters,same,version:cart.cart_version,expiresAt:new Date(Date.now()+SUGGESTION_TTL_MS).toISOString()},
       cards:toCards(plan.picks),
     }
   }

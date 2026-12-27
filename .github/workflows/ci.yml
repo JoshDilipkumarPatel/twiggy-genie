@@ -20,7 +20,9 @@ jobs:
           cache: npm
       - run: npm ci
       - run: npm run typecheck
-      - run: npm run fixtures
+      # The tests compare the committed fixture bytes with a fresh in-memory generation.
       - run: npm run setup:test
       - run: npm test
       - run: npm run build
+        env:
+          NODE_ENV: production

@@ -5,7 +5,7 @@ import { diets } from './account.tsx'
 import { amount, api, explain, label, rupees, type BrowseResult, type Cart, type DishCard, type Profile, type RestaurantMenu } from './api.ts'
 
 const allergenName = (code: string) => ALLERGEN_LABELS[code] ?? label(code)
-const CUISINES = ['All', 'South Indian', 'North Indian', 'Chinese', 'Street Food', 'Healthy', 'Desserts']
+const CUISINES = ['All', 'South Indian', 'North Indian', 'Biryani', 'Chinese', 'Seafood', 'Street Food', 'Healthy', 'Desserts']
 const SPICES = [
   { value: '', label: 'Any spice' },
   { value: 'mild', label: 'Mild' },
@@ -18,6 +18,7 @@ export function Browse({
   cart,
   busy,
   initialQuery = '',
+  querySeq = 0,
   selectedRestaurant = null,
   onSelectRestaurant,
   onAdd,
@@ -30,6 +31,7 @@ export function Browse({
   cart: Cart
   busy: boolean
   initialQuery?: string
+  querySeq?: number
   selectedRestaurant?: { id: string; name: string } | null
   onSelectRestaurant?: (restaurant: { id: string; name: string } | null) => void
   onAdd: (card: DishCard) => void
@@ -52,7 +54,7 @@ export function Browse({
 
   useEffect(() => {
     setQuery(initialQuery)
-  }, [initialQuery])
+  }, [initialQuery, querySeq])
 
   useEffect(() => {
     if (!selectedRestaurant) {
@@ -79,7 +81,7 @@ export function Browse({
         if (active) setLoadingMenu(false)
       })
     return () => { active = false }
-  }, [selectedRestaurant?.id, spice, maxEta, profile.city, profile.diet, profile.budget, profile.allergens.join(',')])
+  }, [selectedRestaurant?.id, spice, maxEta, profile.city, profile.latitude, profile.longitude, profile.diet, profile.budget, profile.allergens.join(','), cart.max_total, cart.max_eta_minutes, cart.active_diet, (cart.active_allergens ?? []).join(',')])
 
   async function loadMoreMenu() {
     if (!selectedRestaurant || menu?.next_cursor == null || loadingMore) return
@@ -107,7 +109,7 @@ export function Browse({
       setLoading(true)
       setError('')
       try {
-        const params = new URLSearchParams({ limit: '18', sort_by: sortBy })
+        const params = new URLSearchParams({ limit: '25', sort_by: sortBy })
         if (query.trim()) params.set('query', query.trim())
         if (cuisine !== 'All') params.set('cuisine', cuisine)
         if (spice) params.set('spice', spice)
@@ -127,7 +129,7 @@ export function Browse({
       active = false
       window.clearTimeout(timer)
     }
-  }, [selectedRestaurant?.id, query, cuisine, spice, maxEta, sortBy, profile.city, profile.diet, profile.budget, profile.allergens.join(',')])
+  }, [selectedRestaurant?.id, query, cuisine, spice, maxEta, sortBy, profile.city, profile.latitude, profile.longitude, profile.diet, profile.budget, profile.allergens.join(','), cart.max_total, cart.max_eta_minutes, cart.active_diet, (cart.active_allergens ?? []).join(',')])
 
   const quantities = new Map(cart.items.map(item=>[item.dish_id,item.quantity]))
   const activeAllergens = cart.active_allergens ?? profile.allergens
@@ -159,6 +161,12 @@ export function Browse({
           </button>
         </div>
 
+        {(spice || maxEta) && (
+          <div className="meal-row">
+            <small>Filters active: {[spice && `spice ${spice}`, maxEta && `under ${maxEta} min`].filter(Boolean).join(' · ')}</small>
+            <button type="button" className="link" onClick={() => { setSpice(''); setMaxEta('') }}>Clear filters</button>
+          </div>
+        )}
         {errorMessage && <p className="error" role="alert">{errorMessage}</p>}
         {error && <p className="error" role="alert">{error}</p>}
         {loadingMenu && !menu && <p className="pulse">Loading full menu…</p>}

@@ -1,23 +1,29 @@
-import {chromium} from 'playwright'
+import {chromium, type Browser, type Page} from 'playwright'
+import {spawnSync} from 'node:child_process'
 import {randomUUID} from 'node:crypto'
 import assert from 'node:assert/strict'
 Object.assign(process.env,{NODE_ENV:'test',TWIGGY_DATASET:'official',GENIE_PROVIDER:'offline',PORT:'4362'})
+const setup=spawnSync(process.execPath,['src/setup.ts','--test'],{env:process.env,stdio:'inherit',windowsHide:true})
+if(setup.status!==0)process.exit(setup.status??1)
 const { startServer } = await import('../src/server.ts')
 const { pool } = await import('../src/db.ts')
-const server=await startServer()
 const base='http://127.0.0.1:4362'
-const browser=await chromium.launch({channel:'chrome'})
-const page=await browser.newPage({viewport:{width:1420,height:960}})
 const failures:string[]=[]
-page.on('pageerror',e=>failures.push(e.message))
-page.on('response',r=>{if(r.status()>=400)console.log(r.status(),new URL(r.url()).pathname)})
-page.setDefaultTimeout(6000)
 const email=randomUUID()+'@twiggy.test'
-const click=(name:string)=>page.getByRole('button',{name,exact:true}).first().click()
-const press=(s:string)=>page.locator('.meals').getByRole('button',{name:s,exact:true}).first().click()
-const shown=(s:string)=>page.locator('.meals').getByText(s,{exact:false}).first().waitFor()
-const shot=(name:string)=>page.screenshot({path:'test-results/meal-'+name+'.png'})
+let server:Awaited<ReturnType<typeof startServer>>|undefined
+let browser:Browser|undefined
+let page:Page|undefined
+const click=(name:string)=>page!.getByRole('button',{name,exact:true}).first().click()
+const press=(s:string)=>page!.locator('.meals').getByRole('button',{name:s,exact:true}).first().click()
+const shown=(s:string)=>page!.locator('.meals').getByText(s,{exact:false}).first().waitFor()
+const shot=(name:string)=>page!.screenshot({path:'test-results/meal-'+name+'.png'})
 try{
+  server=await startServer()
+  browser=await chromium.launch({channel:'chrome'})
+  page=await browser.newPage({viewport:{width:1420,height:960}})
+  page.on('pageerror',e=>failures.push(e.message))
+  page.on('response',r=>{if(r.status()>=400)console.log(r.status(),new URL(r.url()).pathname)})
+  page.setDefaultTimeout(6000)
   await page.goto(base)
   await click('Create account')
   await page.locator('input[name=email]').fill(email)
@@ -69,16 +75,25 @@ try{
     await page.waitForFunction(stage=>[...document.querySelectorAll('.rider-bubble b')].filter(b=>b.textContent===stage).length===3,['Accepted','Preparing','On the way','Delivered'][n])
   }
   await click('Order help')
-  await press('5 ★')
-  await shown('Saved to your delivery history')
-  await page.locator('.meals select').first().selectOption('late')
   await page.locator('.meals details summary').first().click()
   await page.locator('.meals input[type=file]').first().setInputFiles('test-results/meal-mobile.png')
   await shown('Photo attached to this delivery')
+  await page.reload()
+  await click('Order help')
+  await page.locator('.meals details summary').first().click()
+  await press('View photo')
+  await page.getByAltText('Delivery attachment').waitFor()
   await press('Remove photo')
   await shown('Photo removed')
+  await page.reload()
+  await click('Order help')
+  await page.locator('.meals details summary').first().click()
+  await press('5 ★')
+  await shown('Saved to your delivery history')
+  assert.equal(await page.getByRole('button',{name:/^(View|Remove) photo$/}).count(),0)
+  await page.locator('.meals select').first().selectOption('late')
   await press('Report issue')
-  await shown('simulated fee credit')
+  await shown('No fee credit applied')
   await click('My food')
   await shown('simulated credits')
   await page.locator('.meals button').filter({hasText:'Interested'}).first().click()
@@ -94,12 +109,14 @@ try{
   assert.deepEqual(failures,[])
   console.log('Meal journeys passed')
 } catch(err) {
-  console.log(failures,(await page.locator('body').innerText()).slice(0,790))
-  await shot('fail')
+  if(page){
+    console.log(failures,(await page.locator('body').innerText()).slice(0,790))
+    await shot('fail').catch(()=>{})
+  }
   throw err
 }finally{
-  await browser.close()
-  await pool.query('DELETE FROM users WHERE email=$1',[email])
-  await server[Symbol.asyncDispose]()
+  await browser?.close()
+  await pool.query('DELETE FROM users WHERE email=$1',[email]).catch(()=>{})
+  await server?.[Symbol.asyncDispose]()
   await pool.end()
 }

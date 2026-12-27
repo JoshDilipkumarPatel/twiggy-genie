@@ -18,7 +18,7 @@ async function account(changes:Record<string,unknown>={}){
  const request=async(path:string,body?:unknown,method?:string)=>fetch(base+'/api/'+path,{method:method??(body===undefined?'GET':'POST'),headers:{Cookie:cookie,Origin:base,'X-Twiggy-Request':'1',...(body===undefined?{}:{'Content-Type':'application/json'})},body:body===undefined?undefined:JSON.stringify(body)})
  async function turn(input:unknown){const response=await request('chat',input);assert.equal(response.status,200);assert.match(response.headers.get('content-type')??'',/charset=utf-8/i);const events=(await response.text()).trim().split('\n').map(s=>JSON.parse(s));assert.ok(events.some(e=>e.type==='state'),JSON.stringify(events));return events.findLast(e=>e.type==='state').state}
  async function orders(){return (await pool.query('SELECT order_id FROM orders WHERE user_id=$1',[actor.user_id])).rows}
- return {turn,orders,request,close:()=>pool.query("DELETE FROM users WHERE id=$1",[actor.user_id])}
+ return {userId:actor.user_id as string,turn,orders,request,close:()=>pool.query("DELETE FROM users WHERE id=$1",[actor.user_id])}
 }
 return {account,pool}
 }

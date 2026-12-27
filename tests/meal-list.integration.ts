@@ -64,7 +64,7 @@ test('No partial cart for discovery, ETA limits or invalid batch edits; partial 
     assert.equal(partialBudget.pending.cart.max_total,500)
     assert.ok(partialBudget.pending.cart.items.every((i:{name:string})=>!i.name.includes('Masala Dosa')))
     assert.match(partialBudget.messages.at(-1).text,/masala dosa exceeds your budget.*skipped/i)
-    assert.ok(Array.isArray(partialBudget.messages.at(-1).actions) && partialBudget.messages.at(-1).actions.length>0)
+    assert.deepEqual(partialBudget.messages.at(-1).actions.map((a:{send:string})=>a.send),['review cart'])
 
     const missingOne=await a.turn({text:'order 1 pav bhaji and one unicorn soup'})
     assert.ok(missingOne.pending,'available pav bhaji should be added and reviewed')
@@ -92,5 +92,23 @@ test('Repeated lines combine and the full list still requires high value approva
     assert.equal((await a.orders()).length,0)
     await a.turn({action:'confirm',pending_id:second.pending.id})
     assert.equal((await a.orders()).length,2)
+  } finally {await a.close()}
+})
+
+test('Order these keeps exclusions and budget through a list suggestion and stops at review',async()=>{
+  const a=await account({budget:1500,allergens:[]})
+  try {
+    const first=await a.turn({text:'suggest 1 Pav Bhaji and 1 Masala Dosa under 1000, no peanuts'})
+    assert.equal(first.pending,null)
+    assert.equal((await (await a.request('cart')).json()).items.length,0)
+    const message=first.messages.at(-1)
+    assert.equal(message.actions[0].send,'order these')
+    assert.ok(message.cards.every((card:{suggestion_id:string})=>card.suggestion_id))
+    const review=await a.turn({text:message.actions[0].send})
+    const cart:Cart=review.pending.cart
+    assert.equal(cart.items.length,2)
+    assert.equal(cart.max_total,1000)
+    assert.deepEqual(cart.active_allergens,['peanut'])
+    assert.equal((await a.orders()).length,0)
   } finally {await a.close()}
 })

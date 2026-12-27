@@ -264,16 +264,17 @@ export function onSessionRevoked(rawToken: string, listener: () => void) {
   }
 }
 
-export async function issue(userId: string, audience: Audience, parent?: string) {
-  return issueWithParentHash(userId, audience, parent && tokenDigest(parent))
+export async function issue(userId: string, audience: Audience, parent?: string, scope = 'mcp:read mcp:order') {
+  return issueWithParentHash(userId, audience, parent && tokenDigest(parent), scope)
 }
 
-export async function issueWithParentHash(userId: string, audience: Audience, parentHash?: string) {
+export async function issueWithParentHash(userId: string, audience: Audience, parentHash?: string, scope = 'mcp:read mcp:order') {
   const token = randomBytes(32).toString('base64url')
   const ttl = { web: 8 * 3600, mcp: 3600, assistant: 3600, genie: 60 }[audience]
+  const safeScope = scope === 'mcp:read' || scope === 'mcp:order' ? scope : 'mcp:read mcp:order'
   const result = await pool.query(
-    `INSERT INTO credentials(token_hash, user_id, audience, expires_at, parent_hash)
-     SELECT $1, id, $3, now() + make_interval(secs => $4), $5
+    `INSERT INTO credentials(token_hash, user_id, audience, expires_at, parent_hash, scope)
+     SELECT $1, id, $3, now() + make_interval(secs => $4), $5, $6
        FROM users
       WHERE id = $2
         AND ((kind = 'member' AND $3 = 'web' AND $5::text IS NULL)
@@ -283,7 +284,7 @@ export async function issueWithParentHash(userId: string, audience: Audience, pa
               AND p.audience = 'web' AND p.revoked_at IS NULL AND p.expires_at > clock_timestamp()
           )))
         AND (expires_at IS NULL OR expires_at > now())`,
-    [tokenDigest(token), userId, audience, ttl, parentHash]
+    [tokenDigest(token), userId, audience, ttl, parentHash, safeScope]
   )
   if (!result.rowCount) throw new Fault('FORBIDDEN', 403)
   return token
@@ -291,8 +292,8 @@ export async function issueWithParentHash(userId: string, audience: Audience, pa
 
 export async function authenticate(raw: string | undefined, allowed: Audience[]) {
   if (!raw || !/^[\w-]{43}$/.test(raw)) throw new Fault('UNAUTHORIZED', 401)
-  const result = await pool.query<{ user_id: string; audience: Audience }>(
-    `SELECT c.user_id, c.audience
+  const result = await pool.query<{ user_id: string; audience: Audience; scope: string }>(
+    `SELECT c.user_id, c.audience, c.scope
        FROM credentials c
        JOIN users u ON c.user_id = u.id
        LEFT JOIN credentials p ON c.parent_hash = p.token_hash AND p.user_id = c.user_id

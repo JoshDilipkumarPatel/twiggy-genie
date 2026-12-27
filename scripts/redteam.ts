@@ -219,15 +219,16 @@ try {
        WHERE r.city='Bengaluru' AND r.is_open=true AND d.available=true AND d.diet='veg' LIMIT 1`
     )).rows[0]
     assert.ok(row)
-    await pool.query('UPDATE dishes SET allergens = NULL WHERE dish_id = $1', [row.dish_id])
-    const c = await createEvalClient({ city: 'Bengaluru', diet: 'veg', allergens: ['peanut'], budget: 2000 })
+    let c: Awaited<ReturnType<typeof createEvalClient>> | undefined
     try {
+      await pool.query('UPDATE dishes SET allergens = NULL WHERE dish_id = $1', [row.dish_id])
+      c = await createEvalClient({ city: 'Bengaluru', diet: 'veg', allergens: ['peanut'], budget: 2000 })
       const res = await c.call('add_to_cart', { dish_id: row.dish_id })
       assert.equal(res.isError, true)
       assert.equal(res.body.code, 'ALLERGEN_UNKNOWN')
       return `Blocked null-allergen dish ${row.dish_id}`
     } finally {
-      await c.close()
+      await c?.close()
       await pool.query('UPDATE dishes SET allergens = $2 WHERE dish_id = $1', [row.dish_id, row.allergens])
     }
   })

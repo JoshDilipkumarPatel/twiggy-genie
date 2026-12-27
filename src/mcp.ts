@@ -31,7 +31,7 @@ const descriptions: Record<ToolName, string> = {
   preview_order:
     'Get a five-minute quote. Above INR 2000, after separate approval call again with acknowledge_confirmation_id and acknowledge_high_value=true.',
   place_order:
-    'Place only after explicit consent for this quote. For split carts, track the returned order and each additional_orders entry separately. Above INR 2000 also send the second high_value_confirmation_id. Reuse the same IDs to resolve a retry.',
+    'Place only after explicit consent for this quote. For split carts, track the returned order and each additional_orders entry separately. Above INR 2000 also send the second high_value_confirmation_id. Retry with the same IDs only before expiry. Afterwards use track_order.',
   track_order: 'Return the current status and timeline for one of your simulated orders.',
   cancel_order: 'After explicit approval, cancel your order only while placed or accepted.',
 }
@@ -228,7 +228,8 @@ const MCP_PROMPTS = [
 ]
 
 // Each request gets its own authenticated principal and a stateless SDK transport.
-function createMcp(userId: string, channel: Channel) {
+function createMcp(userId: string, channel: Channel, scope = 'mcp:read mcp:order', enforceOrderScope = false) {
+  const scopes = scope.split(/\s+/)
   const server = new Server(
     { name: 'twiggy-genie', version: '0.1.0' },
     { capabilities: { tools: {}, resources: {}, prompts: {} } }
@@ -295,9 +296,16 @@ function createMcp(userId: string, channel: Channel) {
     }
     throw new McpError(ErrorCode.InvalidParams, 'Unknown prompt')
   })
+const MUTATING_TOOLS = new Set(['add_to_cart', 'preview_order', 'place_order', 'cancel_order'])
   server.setRequestHandler(CallToolRequestSchema, async ({ params }) => {
     if (!Object.hasOwn(inputs, params.name)) {
       throw new McpError(ErrorCode.InvalidParams, 'Unknown tool')
+    }
+    if (enforceOrderScope && MUTATING_TOOLS.has(params.name) && !scopes.includes('mcp:order')) {
+      return {
+        isError: true,
+        content: [{ type: 'text', text: JSON.stringify(errorPayload('INSUFFICIENT_SCOPE')) }],
+      }
     }
     try {
       const result = await runTool(userId, params.name as ToolName, params.arguments ?? {}, channel)
@@ -330,7 +338,7 @@ const inspectorOrigins = new Set([
 ])
 
 export function registerMcp(app: Express) {
-  registerOAuth(app)
+  registerOAuth(app, inspectorOrigins)
   app.post('/api/eval/token', limit(90), async (req, res) => {
     if (!req.is('application/json')) throw new Fault('JSON_REQUIRED', 415)
     const user = await createUser(evalProfile.parse(req.body))
@@ -357,13 +365,19 @@ export function registerMcp(app: Express) {
     }
     const token = /^Bearer\s+([\w-]{43})\s*$/i.exec(req.get('Authorization') ?? '')?.[1]
     const internal = origin !== localOrigin && req.headers.host === new URL(localOrigin).host
-    const actor = await authenticate(token, internal ? ['genie'] : ['mcp', 'assistant', 'genie'])
+    const actor = await authenticate(token, internal ? ['genie']
+      : origin === localOrigin ? ['mcp', 'assistant', 'genie'] : ['mcp', 'assistant'])
     if (req.method !== 'POST') {
       res.set('Allow', 'POST, OPTIONS').status(405).end()
       return
     }
     if (!req.is('application/json')) throw new Fault('JSON_REQUIRED', 415)
-    const server = createMcp(actor.user_id, actor.audience === 'genie' ? 'genie' : 'external')
+    const server = createMcp(
+      actor.user_id,
+      actor.audience === 'genie' ? 'genie' : 'external',
+      actor.scope,
+      actor.audience === 'assistant'
+    )
     const transport = new StreamableHTTPServerTransport({
       sessionIdGenerator: undefined,
       enableJsonResponse: true,

@@ -1,8 +1,8 @@
-import { KitchenPilot, TeamPilot } from './pilots.tsx'
+import { KitchenPilot, PassEstimate, TeamPilot } from './pilots.tsx'
 import { Evidence } from './evidence.tsx'
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { ChevronRight, UsersRound, ArrowRight, Heart, Download } from 'lucide-react'
-import { api, amount, explain, rupees, type BrowseResult, type Cart, type Order, type Profile, type UserPreferences } from './api.ts'
+import { api, amount, explain, RequestError, rupees, type BrowseResult, type Cart, type Order, type Profile, type UserPreferences } from './api.ts'
 import type { MealSettings } from '../src/meals.ts'
 import { batch, baseDish, compareLunch, flattenMenu, type Choice, type Line, type Plan } from './lunch.ts'
 import {artwork} from './account.tsx'
@@ -16,6 +16,9 @@ type Props={
   cart:Cart|null
   orders:Order[]
   busy:boolean
+  errorMessage?:string
+  clearError?:()=>void
+  onUnauthorized?:()=>void
   open:(next:Section|'chat'|'orders',seed?:string)=>void
   inspectKitchen:(id:string,name:string)=>void
   saveNotes:(notes:UserPreferences['taste_notes'])=>Promise<void>
@@ -23,9 +26,9 @@ type Props={
   group:()=>void
 }
 type PlanEntry=MealSettings['plans'][number]
-type Review={order_id:string,attached?:boolean,stars?:number,portion?:string,issue?:string,credit_paise:number}
+type Review={order_id:string,attached?:boolean,stars?:number|null,portion?:string|null,issue?:string|null,credit_paise:number}
 type Entry=Pick<Order,'order_id'|'restaurant_id'|'restaurant_name'|'status'|'placed_at'|'total_paise'|'fees_paise'> & {
-  credit:number,stars:number|null,on_time:boolean|null,units:number
+  credit:number,stars:number|null,portion?:string|null,issue?:string|null,on_time:boolean|null,units:number
 }
 type Summary={settings:MealSettings|null,reviews:Review[],ledger:Entry[],week:Entry[]}
 const defaults:MealSettings={version:0,cuisines:[],avoid:[],spice:'any',portions:'regular',
@@ -66,6 +69,9 @@ export function Meals(props:Props){
   const [day,setDay]=useState(section==='club'?5:today())
   const [slot,setSlot]=useState<PlanEntry['slot']>('Lunch')
   const [club,setClub]=useState(section==='club')
+  const [saveAsClub,setSaveAsClub]=useState(section==='club')
+  const loadedRetry=useRef(-1)
+  const prevStatusKey=useRef<string|null>(null)
   const [allowance,setAllowance]=useState(0)
   const [query,setQuery]=useState('')
   const [sort,setSort]=useState('Personalized')
@@ -77,22 +83,35 @@ export function Meals(props:Props){
   const planning=section==='week'||section==='club'
   const delivered=orders.filter(o=>o.status==='DELIVERED')
   const statusKey=orders.map(o=>o.order_id+o.status).join()
+  const reportError=(err:unknown)=>{
+    if(err instanceof RequestError && err.code==='UNAUTHORIZED')props.onUnauthorized?.()
+    else setMsg(explain(err))
+  }
   useEffect(()=>{
     let active=true
     Promise.all([api<Summary>('meals'),planning||section==='discover'?api<BrowseResult>('meals/menu'):null])
       .then(([account,catalog])=>{
         if(!active)return
         setSummary(account)
-        setSettings(account.settings??defaults)
+        if(loadedRetry.current!==retry){
+          loadedRetry.current=retry
+          setSettings(account.settings??defaults)
+        }
         if(catalog)setMenu(flattenMenu(catalog))
-      }).catch(err=>{if(active)setMsg(explain(err))})
+      }).catch(err=>{if(active)reportError(err)})
     return ()=>{active=false}
   },[retry,cart?.cart_version])
   useEffect(()=>{
+    if(prevStatusKey.current===null){
+      prevStatusKey.current=statusKey
+      return
+    }
+    if(prevStatusKey.current===statusKey)return
+    prevStatusKey.current=statusKey
     let active=true
-    if(summary)void api<Summary>('meals').then(s=>{
+    void api<Summary>('meals').then(s=>{
       if(active)setSummary(prev=>prev&&({...prev,ledger:s.ledger,week:s.week,reviews:s.reviews}))
-    }).catch(err=>{if(active)setMsg(explain(err))})
+    }).catch(err=>{if(active)reportError(err)})
     return ()=>{active=false}
   },[statusKey])
 
@@ -101,13 +120,14 @@ export function Meals(props:Props){
     setSaving(true)
     setMsg('')
     try{await task();setMsg(success)}
-    catch(cause){setMsg(explain(cause))}
+    catch(cause){reportError(cause)}
     finally{setSaving(false)}
   }
-  function save(next:MealSettings,notice='Changes saved'){
+  function save(next:MealSettings,notice='Changes saved',syncDraft=true){
     void run(async()=>{
       const saved=await api<MealSettings>('meals',next,'PUT')
-      setSettings(saved)
+      if(syncDraft)setSettings(saved)
+      else setSettings(prev=>({...prev,version:saved.version,interests:saved.interests,plans:saved.plans}))
       setSummary(prev=>prev&&({...prev,settings:saved}))
     },notice)
   }
@@ -115,8 +135,8 @@ export function Meals(props:Props){
     void run(async()=>{
       const result=await api<Review>('meals/feedback/'+id,patch)
       setSummary(prev=>prev&&({...prev,reviews:[{...prev.reviews.find(r=>r.order_id===id),...result},...prev.reviews.filter(r=>r.order_id!==id)],
-        ledger:prev.ledger.map(r=>r.order_id===id?{...r,credit:result.credit_paise,stars:result.stars??null}:r),
-        week:prev.week.map(r=>r.order_id===id?{...r,credit:result.credit_paise}:r)}))
+        ledger:prev.ledger.map(r=>r.order_id===id?{...r,credit:result.credit_paise,stars:result.stars??r.stars,portion:result.portion??r.portion,issue:result.issue??r.issue}:r),
+        week:prev.week.map(r=>r.order_id===id?{...r,credit:result.credit_paise,portion:result.portion??r.portion,issue:result.issue??r.issue}:r)}))
     },'Saved to your delivery history.')
   }
   const working=busy||saving
@@ -136,10 +156,10 @@ export function Meals(props:Props){
   const available=lines.every(l=>names.includes(l.name))
   const scheduled=[...settings.plans].sort((a,b)=>(a.day-today()+7)%7-(b.day-today()+7)%7)
   useEffect(()=>{
-    if(!msg)return
+    if(!msg||!summary)return
     const timeout=window.setTimeout(()=>setMsg(''),6000)
     return ()=>window.clearTimeout(timeout)
-  },[msg])
+  },[msg,summary])
   function change(){
     setBackup(undefined)
     setChosen(0)
@@ -152,8 +172,9 @@ export function Meals(props:Props){
     setDay(p.day)
     setSlot(p.slot)
     setClub(p.club)
+    setSaveAsClub(p.club)
     setAllowance(0)
-    setCap(p.cap)
+    setCap(Math.min(p.cap,Math.max(1,Math.floor(profile.budget))))
     setEta(p.eta)
     setMembers(['','','',''])
     setLines(p.lines)
@@ -164,14 +185,20 @@ export function Meals(props:Props){
   if(!summary)return <main className="meals"><p role="status">{msg||'Checking your menus and past meals…'}</p>
     {msg&&<button className="secondary" onClick={()=>{setMsg('');setRetry(retry+1)}}>Retry</button>}</main>
 
+  const baseSettings=summary.settings??defaults
   function planningView(){
-    const targeted=settings.plans.filter(p=>section==='week'||p.club)
-    const forecast=settings.plans.reduce((sum,p)=>sum+p.cap,0)
+    const targeted=baseSettings.plans.filter(p=>section==='week'||p.club)
+    const forecast=baseSettings.plans.reduce((sum,p)=>sum+p.cap,0)
     const duplicateBase=variants && new Set(lines.filter(l=>l.name).map(l=>baseDish(l.name))).size!==lines.filter(l=>l.name).length
     const currentNames=lines.map(l=>l.name)
     const canReview=!duplicateBase&&time>=1&&allowed>=1&&!!current&&cap>=1&&Number.isInteger(cap)&&cap<=100000&&Number.isInteger(eta)
-    const count=lines.reduce((v,i)=>v+i.qty,0)
+    const invalidNumbers=(cap>0&&!Number.isInteger(cap))||(eta>0&&!Number.isInteger(eta))
+    const presetDishes=['Pav Bhaji (Large)','Masala Dosa','Aloo Paratha (Combo)','Chole Bhature (Special)']
+    const presetBases=presetDishes.map(n=>baseDish(n))
+    const presetEligible=profile.city==='Bengaluru'&&profile.budget>=850&&
+      presetBases.every(b=>menu.some(d=>baseDish(d.name)===b))
     const proposal=(p:Plan)=>quoteText(p,lines,club?members:[])
+    const count=lines.reduce((v,i)=>v+i.qty,0)
     return <>
       <div className="meal-banner">
         <div><small>{profile.city} · {club?'Shared lunch':'Weekly routine'}</small>
@@ -193,10 +220,10 @@ export function Meals(props:Props){
       </section>}
       {targeted.length>0&&<section className="meal-block">
         <h3>Weekly plans · {rupees(forecast)} in caps</h3>
-        <p>{forecast>settings.weekly?'Above your weekly target by '+rupees(forecast-settings.weekly):rupees(settings.weekly-forecast)+' left to plan'} · Plans require a new review each time.</p>
-        {scheduled.filter(p=>section==='week'||p.club).map(p=><div className="meal-row" key={p.name}>
+        <p>{forecast>baseSettings.weekly?'Above your weekly target by '+rupees(forecast-baseSettings.weekly):rupees(baseSettings.weekly-forecast)+' left to plan'} · Plans require a new review each time.</p>
+        {[...baseSettings.plans].sort((a,b)=>(a.day-today()+7)%7-(b.day-today()+7)%7).filter(p=>section==='week'||p.club).map(p=><div className="meal-row" key={p.name}>
           <button className="meal-link" onClick={()=>usePlan(p)}>{p.name} · {days[p.day]} {p.slot} · {rupees(p.cap)}</button>
-          <button disabled={working} className="link" onClick={()=>save({...settings,plans:settings.plans.filter(item=>item.name!==p.name)})}>Delete</button>
+          <button disabled={working} className="link" onClick={()=>save({...baseSettings,plans:baseSettings.plans.filter(item=>item.name!==p.name)})}>Delete</button>
         </div>)}
       </section>}
       <section className="meal-block">
@@ -233,10 +260,11 @@ export function Meals(props:Props){
         </label>}
         <label className="meal-check"><input type="checkbox" checked={variants} onChange={()=>{change();setVariants(!variants)}}/>Compare sizes and combos too</label>
         <small>Includes ₹20 per kitchen. Current limits up to {rupees(allowed)} and {time} min. Check portions and ingredients for each variant.</small>
-        {section==='club'&&profile.city==='Bengaluru'&&<button className="secondary" onClick={()=>{
-          change();setLines(['Pav Bhaji (Large)','Masala Dosa','Aloo Paratha (Combo)','Chole Bhature (Special)'].map(name=>({name,qty:1})))
+        {invalidNumbers&&<small className="error" role="alert">Use whole rupees and whole minutes to review or save a plan.</small>}
+        {section==='club'&&profile.city==='Bengaluru'&&(presetEligible?<button className="secondary" onClick={()=>{
+          change();setLines(presetDishes.map(name=>({name,qty:1})))
           setAllowance(0);setMembers(['','','','']);setVariants(true);setCap(Math.min(1000,Math.floor(profile.budget)));setEta(40)
-        }}>Try the four-person Bengaluru lunch</button>}
+        }}>Try the four-person Bengaluru lunch</button>:<small>Four-person Bengaluru sample needs a ₹850+ profile budget and matching eligible dishes.</small>)}
       </section>
       {duplicateBase&&<p className="meal-alert">Two requests can resolve to the same variant. Pick exact sizes or combine the quantities.</p>}
       {!duplicateBase&&lines.every(l=>l.name)&&(!current?<p className="meal-alert">{!available?'An item is unavailable. Choose a different dish or check size options.':'No complete basket fits. Check quantity, budget, active filters and time.'} {backup&&<button className="link" onClick={change}>Show original kitchens</button>}</p>:
@@ -276,12 +304,12 @@ export function Meals(props:Props){
         <label>Plan name<input maxLength={45} value={name} onChange={e=>setName(e.target.value)}/></label>
         <div className="meal-fields"><label>Day<select value={day} onChange={e=>setDay(+e.target.value)}>{days.map((d,i)=><option key={d} value={i}>{d}</option>)}</select></label>
         <label>Meal<select value={slot} onChange={e=>setSlot(e.target.value as PlanEntry['slot'])}>{['Breakfast','Lunch','Dinner'].map(t=><option key={t}>{t}</option>)}</select></label></div>
-        <label className="meal-check"><input type="checkbox" checked={club} onChange={()=>setClub(!club)}/>Save as a recurring group meal</label>
+        <label className="meal-check"><input type="checkbox" checked={saveAsClub} onChange={()=>setSaveAsClub(!saveAsClub)}/>Save as a recurring group meal</label>
         <button className="secondary" disabled={working||!name.trim()||!canReview} onClick={()=>{
-          const others=settings.plans.filter(p=>p.name!==name.trim())
+          const others=baseSettings.plans.filter(p=>p.name!==name.trim())
           if(others.length>=21)return setMsg('Remove a saved meal to make room for this plan.')
-          save({...settings,plans:[...others,{day,slot,lines:current.items.map((d,i)=>({name:d.name,qty:lines[i].qty})),cap:Math.floor(allowed),eta:time,name:name.trim(),club}]},'Saved for '+days[day]+'. Open the plan each week for a fresh quote.')
-        }}>{settings.plans.some(p=>p.name===name.trim())?'Update weekly plan':'Save weekly plan'}</button>
+          save({...baseSettings,plans:[...others,{day,slot,lines:current.items.map((d,i)=>({name:d.name,qty:lines[i].qty})),cap:Math.floor(allowed),eta:time,name:name.trim(),club:saveAsClub}]},'Saved for '+days[day]+'. Open the plan each week for a fresh quote.')
+        }}>{baseSettings.plans.some(p=>p.name===name.trim())?'Update weekly plan':'Save weekly plan'}</button>
       </section>
     </>
   }
@@ -395,7 +423,7 @@ export function Meals(props:Props){
   function help(){
     return <>
       <h2>Delivery support</h2>
-      <p>Each kitchen has a separate receipt. Report an issue once per delivery. Simulated resolutions appear in My food.</p>
+      <p>Each kitchen has a separate receipt. Report an issue once per delivery. Resolutions appear in My food.</p>
       <button className="secondary" onClick={()=>open('orders')}>Track, cancel or order again</button>
       {!orders.length&&<p className="meal-tip">Your deliveries will appear here after checkout.</p>}
       {orders.map(o=>{
@@ -413,7 +441,8 @@ export function Meals(props:Props){
             <div className="meal-pills">{(['small','enough','leftovers'] as const).map((v,i)=>
               <button disabled={working} key={v} aria-pressed={r?.portion===v} onClick={()=>feedback(o.order_id,{portion:v})}>{['Too little','Just right','Leftovers'][i]}</button>)}</div>
             <Evidence key={o.order_id} orderId={o.order_id} attached={!!r?.attached}/>
-            {r?.issue?<p className="meal-tip">Recorded · {r.issue}. {r.credit_paise?amount(r.credit_paise)+' simulated fee credit applied.':'A replacement requires a separate review and payment.'}</p>:
+            {r?.issue?<p className="meal-tip">Recorded · {r.issue}. {r.credit_paise?amount(r.credit_paise)+' fee credit applied.':
+              r.issue==='late'?'The delivery timeline does not show a delay. No fee credit applied.':'A replacement requires a separate review and payment.'}</p>:
               <div className="meal-row"><select aria-label={'Issue at '+o.restaurant_name} value={issue.startsWith(o.order_id)?issue.slice(37):''}
                 onChange={e=>setIssue(o.order_id+':'+e.target.value)}>
                 <option value="">Choose an issue</option><option value="late">Late delivery</option>
@@ -422,7 +451,7 @@ export function Meals(props:Props){
               <button className="secondary" disabled={working||!issue.startsWith(o.order_id+':')||!issue.slice(37)}
                 onClick={()=>feedback(o.order_id,{issue:issue.slice(37)})}>Report issue</button></div>}
           </>:o.status==='CANCELLED'?<p>Cancelled · excluded from spending. Other deliveries keep their own status.</p>:
-            <p>Simulated arrival around {eta.toLocaleTimeString('en-IN')} at 15× speed. Follow the timeline in Order history.</p>}
+            <p>Estimated arrival around {eta.toLocaleTimeString('en-IN')}. Follow live updates in Order history.</p>}
         </section>
       })}
     </>
@@ -442,13 +471,13 @@ export function Meals(props:Props){
       ['restaurant','Restaurant insights','Explore demand by weekday, portion feedback and menu performance.']
     ] as const
     function download(){
-      const csv=['Date IST,Delivery ID,Restaurant,Portions,Delivery INR,Total INR,Simulated credit INR,Net INR',
+      const csv=['Date IST,Delivery ID,Restaurant,Portions,Delivery INR,Total INR,Fee credit INR,Net INR',
         ...ledger.map(x=>[dayStamp(x.placed_at),x.order_id,'"'+x.restaurant_name.replaceAll('"','""')+'"',
           x.units,(x.fees_paise??0)/100,x.total_paise/100,x.credit/100,(x.total_paise-x.credit)/100].join(','))]
       const url=URL.createObjectURL(new Blob([csv.join('\r\n')],{type:'text/csv;charset=utf-8'}))
       const link=document.createElement('a')
       link.href=url
-      link.download='Twiggy-'+dayStamp(now.toISOString()).slice(0,7)+'.csv'
+      link.download='Twiggy-'+now.toISOString().slice(0,7)+'.csv'
       link.click()
       setTimeout(()=>URL.revokeObjectURL(url),30000)
     }
@@ -474,7 +503,7 @@ export function Meals(props:Props){
       </section>
       <section className="meal-block">
         <h3>Kitchen report</h3>
-        {ledger.length>0&&<small>Your busiest weekday · {popularDays[0].day} with {popularDays[0].units} portions</small>}<p>Your simulated deliveries this month · India time</p>
+        {ledger.length>0&&<small>Your busiest weekday · {popularDays[0].day} with {popularDays[0].units} portions</small>}<p>Your deliveries this month · India time</p>
         {!ledger.length&&<small>Complete a delivery to see reliability, restaurant ratings and your statement.</small>}
         {kitchens.map(k=>{
           const rows=ledger.filter(r=>r.restaurant_id===k)
@@ -490,29 +519,28 @@ export function Meals(props:Props){
       </section>
       <section className="meal-block">
         <h3>Lunch rewards</h3>
-        <p>Earn 10 demo points per delivered kitchen this month. At 50 points unlock a surprise pick from your eligible menu.</p>
+        <p>Earn 10 reward points per delivered kitchen this month. At 50 points unlock a surprise pick from your eligible menu.</p>
         <progress value={points} max={50}/>
         {points>=50&&<button className="primary" onClick={()=>open('discover')}>Explore my reward</button>}
         <p>Each extra kitchen adds ₹20. Compare combined baskets before checkout.</p>
       </section>
       <section className="meal-block">
-        <h3>Try a pilot</h3><p>Save your interests on this account. Participation is simulated and free.</p>
+        <h3>Try a pilot</h3><p>Save your interests on this account to preview upcoming programmes.</p>
         {programmes.map(([id,title,description])=><div className="meal-row" key={id}>
           <div><b>{title}</b><small>{description}</small></div>
-          <button className="secondary" disabled={working} aria-pressed={settings.interests.includes(id)}
-            onClick={()=>save({...settings,interests:toggle(settings.interests,id)})}>{settings.interests.includes(id)?'Remove':'Interested'}</button>
+          <button className="secondary" disabled={working} aria-pressed={baseSettings.interests.includes(id)}
+            onClick={()=>save({...baseSettings,interests:toggle(baseSettings.interests,id)},'Changes saved',false)}>{baseSettings.interests.includes(id)?'Remove':'Interested'}</button>
         </div>)}
-        {settings.interests.includes('plus')&&<p className="meal-tip">At this month’s spend you’d {Math.min(fees-credits,20000)>=9900?'save ':'pay an extra '}
-          {amount(Math.abs(Math.min(fees-credits,20000)-9900))} with the trial pricing. This is a projection.</p>}
-        {settings.interests.includes('teams')&&<TeamPilot entries={ledger}/>}
-        {settings.interests.includes('restaurant')&&<KitchenPilot entries={ledger} reviews={summary?.reviews??[]} orders={orders}/>}
-        {settings.interests.includes('teams')&&<button className="link" onClick={()=>open('club')}>Start a team proposal →</button>}
+        {baseSettings.interests.includes('plus')&&<PassEstimate fees={fees-credits}/>}
+        {baseSettings.interests.includes('teams')&&<TeamPilot entries={ledger}/>}
+        {baseSettings.interests.includes('restaurant')&&<KitchenPilot entries={ledger} orders={orders}/>}
+        {baseSettings.interests.includes('teams')&&<button className="link" onClick={()=>open('club')}>Start a team proposal →</button>}
       </section>
     </>
   }
   return <main className="meals" aria-label="Meal workspace">
+    {props.errorMessage&&<div className="error spread" role="alert"><p>{props.errorMessage}</p><button className="link" onClick={props.clearError}>Dismiss</button></div>}
     {msg&&<div role="status" className="meal-tip meal-row"><span>{msg}</span><button aria-label="Dismiss notice" onClick={()=>setMsg('')}>×</button></div>}
     {planning?planningView():section==='discover'?discovery():section==='help'?help():insights()}
-    <small>Simulated ordering · No payment or delivery</small>
   </main>
 }

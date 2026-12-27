@@ -2,7 +2,8 @@ import type { z } from 'zod'
 import { pool, tx } from '../db.ts'
 import { Fault } from '../errors.ts'
 import { recordToolCall } from '../metrics.ts'
-import { editCart, expectVersion, lockCart, quote, quoteReadOnly, readContext, reset } from './cart.ts'
+import { publishRealtime } from '../realtime.ts'
+import { editCart, effectiveLimits, expectVersion, lockCart, quoteReadOnly, readContext, reset } from './cart.ts'
 import { discover } from './catalog.ts'
 import { place, preview } from './checkout.ts'
 import { getOrder, notifyOrderChange, trackOrderReadOnly } from './orders.ts'
@@ -34,7 +35,12 @@ function normalizeToolArgs(name: ToolName, args: unknown): unknown {
   return normalized
 }
 
-function parse<T extends ToolName>(name: T, args: unknown) {
+type Invocation = {
+  [T in ToolName]: { name:T, args:z.infer<(typeof inputs)[T]> }
+}[ToolName]
+
+// Reject malformed input before taking locks or even creating a cart row.
+function parse(name: ToolName, args: unknown): Invocation {
   const result = inputs[name].safeParse(normalizeToolArgs(name, args))
   if (!result.success) {
     const invalid_fields = result.error.issues
@@ -43,7 +49,7 @@ function parse<T extends ToolName>(name: T, args: unknown) {
       .join(', ')
     throw new Fault('INVALID_ARGUMENTS', 400, invalid_fields ? { invalid_fields } : undefined)
   }
-  return result.data as z.infer<(typeof inputs)[T]>
+  return {name, args:result.data} as Invocation
 }
 
 export function runTool<T extends ToolName>(
@@ -62,7 +68,7 @@ export async function runTool(
   const started = performance.now()
   const source = channel === 'genie' ? 'genie' : 'mcp'
   try {
-    const out = await executeTool(userId, name, args, channel)
+    const out = await executeTool(userId, parse(name, args), channel)
     recordToolCall(userId, source, name, performance.now() - started, true)
     return out
   } catch (err) {
@@ -73,28 +79,27 @@ export async function runTool(
 
 async function executeTool(
   userId: string,
-  name: ToolName,
-  args: unknown,
+  {name, args}: Invocation,
   channel: Channel
 ) {
 
   // Read-only tools avoid FOR UPDATE row locks and lazy cart inserts.
   if (name === 'search_restaurants') {
     const ctx = await readContext(userId)
-    return outputs.search_restaurants.parse(await discover(pool, ctx.profile, ctx.state, parse(name, args)))
+    const limits = effectiveLimits(ctx.state, ctx.contributors)
+    return outputs.search_restaurants.parse(await discover(pool, ctx.profile, limits, args))
   }
   if (name === 'get_menu') {
-    const filters = parse(name, args)
     const ctx = await readContext(userId)
-    return outputs.get_menu.parse(await discover(pool, ctx.profile, ctx.state, filters, filters.restaurant_id))
+    const limits = effectiveLimits(ctx.state, ctx.contributors)
+    return outputs.get_menu.parse(await discover(pool, ctx.profile, limits, args, args.restaurant_id))
   }
   if (name === 'view_cart') {
-    parse(name, args)
     const ctx = await readContext(userId)
     return outputs.view_cart.parse(await quoteReadOnly(ctx))
   }
   if (name === 'track_order') {
-    const { order_id } = parse(name, args)
+    const { order_id } = args
     return outputs.track_order.parse(await trackOrderReadOnly(userId, order_id))
   }
 
@@ -104,16 +109,16 @@ async function executeTool(
     let result: unknown
     switch (name) {
       case 'add_to_cart':
-        result = await editCart(ctx, parse(name, args))
+        result = await editCart(ctx, args)
         break
       case 'preview_order':
-        result = await preview(ctx, channel, parse(name, args))
+        result = await preview(ctx, channel, args)
         break
       case 'place_order':
-        result = await place(ctx, channel, parse(name, args))
+        result = await place(ctx, channel, args)
         break
       case 'cancel_order': {
-        const { order_id, idempotency_key } = parse(name, args)
+        const { order_id, idempotency_key } = args
         result = await getOrder(db, userId, order_id, true, idempotency_key)
         break
       }
@@ -128,14 +133,19 @@ async function executeTool(
   if (name === 'place_order' || name === 'cancel_order') {
     notifyOrderChange(userId)
   }
+  if (name === 'add_to_cart' || name === 'place_order') {
+    publishRealtime({ kind: 'group', userId, notice: {} })
+  }
   return validated
 }
 
 // Authenticated, explicit first-party action. This is deliberately not an MCP tool.
 export async function resetCart(userId: string, expected_cart_version: number) {
-  return tx(async db => {
+  const result = await tx(async db => {
     const ctx = await lockCart(db, userId)
     expectVersion(ctx.state, expected_cart_version)
     return outputs.view_cart.parse(await reset(ctx))
   })
+  publishRealtime({ kind: 'group', userId, notice: {} })
+  return result
 }

@@ -1,7 +1,9 @@
 import { z } from 'zod'
 import { Fault } from '../errors.ts'
 import { parseList } from './meal-list.ts'
-import { boundedJson, detectPromptInjection, NVIDIA_ENDPOINT } from './planner.ts'
+import { boundedJson, detectPromptInjection, NVIDIA_ENDPOINT, readConstraints } from './planner.ts'
+import { consumeHostedQuota } from './quota.ts'
+import type { Filters } from '../commerce/schemas.ts'
 
 export const NVIDIA_VISION_DEFAULT_MODEL = 'nvidia/nemotron-3.5-super-vl-120b-a12b'
 const MAX_IMAGE_BYTES = 2_621_440
@@ -31,12 +33,30 @@ export type VisionResult = {
   fallback?: boolean
 }
 
-function buildPromptFromItems(kind: VisionResult['kind'], items: Array<{ dish: string; quantity: number }>): string {
-  if (kind === 'food_photo' && items.length === 1 && items[0].quantity === 1) {
-    return `Suggest ${items[0].dish}`
+function formatConstraints(filters: Filters): string {
+  const parts: string[] = []
+  if (filters.diet) parts.push(filters.diet)
+  if (filters.spice) parts.push(filters.spice === 'hot' ? 'spicy' : filters.spice)
+  if (filters.max_price_inr !== undefined) parts.push(`under ₹${filters.max_price_inr}`)
+  if (filters.max_eta_minutes !== undefined) parts.push(`in ${filters.max_eta_minutes} minutes`)
+  if (filters.exclude_allergens?.length) parts.push(`no ${filters.exclude_allergens.join(' and ')}`)
+  return parts.length ? `, ${parts.join(', ')}` : ''
+}
+
+function buildPromptFromItems(
+  kind: VisionResult['kind'],
+  items: Array<{ dish: string; quantity: number; restaurant?: string }>,
+  suggest = false,
+  filters: Filters = {}
+): string {
+  const suffix = formatConstraints(filters)
+  if ((kind === 'food_photo' || suggest) && items.length === 1 && items[0].quantity === 1) {
+    const from = items[0].restaurant ? ` from ${items[0].restaurant}` : ''
+    return `Suggest ${items[0].dish}${from}${suffix}`
   }
-  const parts = items.map(i => `${i.quantity} ${i.dish}`)
-  return parts.length === 1 ? `Order ${parts[0]}` : `Order ${parts.join(', ')}`
+  const verb = suggest ? 'Suggest' : 'Order'
+  const parts = items.map(i => `${i.quantity} ${i.dish}${i.restaurant ? ` from ${i.restaurant}` : ''}`)
+  return `${verb} ${parts.join(', ')}${suffix}`
 }
 
 function extractJsonObject(text: string): unknown {
@@ -51,46 +71,41 @@ function extractJsonObject(text: string): unknown {
 function fallbackFromNote(note?: string): VisionResult | null {
   if (!note) return null
   if (detectPromptInjection(note)) throw new Fault('PROMPT_INJECTION_BLOCKED', 400)
-  const parsed = parseList(note)
+  let parsed: ReturnType<typeof parseList>
+  try {
+    parsed = parseList(note)
+  } catch (err) {
+    if (err instanceof Fault && (err.code === 'PROMPT_INJECTION_BLOCKED' || err.code === 'UNKNOWN_ALLERGEN')) throw err
+    parsed = undefined
+  }
   if (parsed?.lines.length) {
     const items = parsed.lines
       .slice(0, 8)
-      .map(l => ({ dish: l.dish.replace(/[^a-zA-Z0-9 &'()-]/g, '').trim(), quantity: Math.min(20, Math.max(1, l.quantity)) }))
+      .map(l => ({
+        dish: l.dish.replace(/[^a-zA-Z0-9 &'()-]/g, '').trim(),
+        quantity: Math.min(20, Math.max(1, l.quantity)),
+        ...(l.restaurant ? { restaurant: l.restaurant.replace(/[^a-zA-Z0-9 &'()-]/g, '').trim() } : {}),
+      }))
       .filter(i => i.dish.length > 0)
     if (items.length) {
       return {
         kind: 'note_fallback',
-        items,
+        items: items.map(({ dish, quantity }) => ({ dish, quantity })),
         summary: 'Using your text note while vision screening is unavailable.',
-        prompt: buildPromptFromItems('note_fallback', items),
+        prompt: buildPromptFromItems('note_fallback', items, parsed.suggest, parsed.filters),
         fallback: true,
       }
     }
   }
-  const clean = note.replace(/[^a-zA-Z0-9 &'()-]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 80)
+  const clean = note.replace(/[^a-zA-Z0-9 &'().,₹-]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 240)
   if (!clean) return null
-  const items = [{ dish: clean, quantity: 1 }]
+  const label = clean.replace(/[^a-zA-Z0-9 &'()-]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 80) || 'dish'
   return {
     kind: 'note_fallback',
-    items,
+    items: [{ dish: label, quantity: 1 }],
     summary: 'Using your text note while vision screening is unavailable.',
     prompt: `Suggest ${clean}`,
     fallback: true,
-  }
-}
-
-let visionCalls = 0
-let visionWindowStart = Date.now()
-
-function checkVisionQuota() {
-  const windowMs = Number(process.env.GENIE_HOSTED_WINDOW_MS ?? (process.env.NODE_ENV === 'production' ? 3_600_000 : 0))
-  if (windowMs > 0 && Date.now() - visionWindowStart >= windowMs) {
-    visionCalls = 0
-    visionWindowStart = Date.now()
-  }
-  const cap = Number(process.env.GENIE_MAX_HOSTED_CALLS ?? 0)
-  if (!Number.isInteger(cap) || cap < 1 || cap > 1000 || visionCalls >= cap) {
-    throw new Fault('VISION_UNAVAILABLE', 503)
   }
 }
 
@@ -112,8 +127,7 @@ export async function analyzeCravingImage(raw: unknown): Promise<VisionResult> {
   }
 
   try {
-    checkVisionQuota()
-    visionCalls++
+    consumeHostedQuota('VISION_UNAVAILABLE', 503)
     const model = process.env.GENIE_VISION_MODEL || NVIDIA_VISION_DEFAULT_MODEL
     const response = await fetch(NVIDIA_ENDPOINT, {
       method: 'POST',
@@ -162,12 +176,13 @@ export async function analyzeCravingImage(raw: unknown): Promise<VisionResult> {
       if (detectPromptInjection(item.dish)) throw new Fault('PROMPT_INJECTION_BLOCKED', 400)
     }
     if (detectPromptInjection(parsed.summary)) throw new Fault('PROMPT_INJECTION_BLOCKED', 400)
+    const noteConstraints = input.note ? readConstraints(input.note) : undefined
     return {
       ...parsed,
-      prompt: buildPromptFromItems(parsed.kind, parsed.items),
+      prompt: buildPromptFromItems(parsed.kind, parsed.items, noteConstraints?.mode === 'suggest', noteConstraints?.filters),
     }
   } catch (err) {
-    if (err instanceof Fault && err.code === 'PROMPT_INJECTION_BLOCKED') throw err
+    if (err instanceof Fault && (err.code === 'PROMPT_INJECTION_BLOCKED' || err.code === 'UNKNOWN_ALLERGEN')) throw err
     const fb = fallbackFromNote(input.note)
     if (fb) return fb
     throw new Fault('VISION_UNAVAILABLE', 503)

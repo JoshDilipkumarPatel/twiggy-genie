@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import type { Cart, Preview } from '../src/commerce/schemas.ts'
+import type { Cart } from '../src/commerce/schemas.ts'
 import {
   activeProvider,
   AGENT_TOOL_NAMES,
@@ -49,7 +49,7 @@ test('offline planner parses inclusive bounds, ratings, negated spice, and benig
   assert.equal(readRequest('dish less than 300').filters.max_price_inr, 299.99)
 })
 
-test('hosted tool-calling loop exposes only 6 non-committing tools, redacts confirmation_id, blocks place_order, and tracks usage/cost', async t => {
+test('hosted discovery advertises four read tools, rejects all writes, redacts secrets and tracks usage', async t => {
   resetHostedCallsForTest()
   process.env.GENIE_PROVIDER = 'groq'
   process.env.GENIE_MODEL = 'llama-3.3-70b-versatile'
@@ -66,11 +66,12 @@ test('hosted tool-calling loop exposes only 6 non-committing tools, redacts conf
     assert.ok(!advertised.includes('place_order'))
     assert.ok(!advertised.includes('cancel_order'))
     assert.deepEqual(advertised, [...AGENT_TOOL_NAMES])
+    assert.deepEqual(advertised, ['search_restaurants','get_menu','view_cart','track_order'])
     assert.doesNotMatch(JSON.stringify(body), /SECRET_CONFIRM_TOKEN_12345678901234567890123/)
 
     round++
     if (round === 1) {
-      // Model attempts both preview_order AND a forbidden place_order call.
+      // Ignore requests to mutate, preview or commit, even when mixed with a valid read.
       return new Response(
         JSON.stringify({
           choices: [
@@ -79,6 +80,9 @@ test('hosted tool-calling loop exposes only 6 non-committing tools, redacts conf
                 role: 'assistant',
                 content: null,
                 tool_calls: [
+                  { id: 'cart', type: 'function', function: { name: 'view_cart', arguments: '{}' } },
+                  { id: 'edit', type: 'function', function: { name: 'add_to_cart', arguments: '{}' } },
+                  { id: 'cancel', type: 'function', function: { name: 'cancel_order', arguments: '{}' } },
                   { id: 'call_1', type: 'function', function: { name: 'preview_order', arguments: '{}' } },
                   { id: 'call_2', type: 'function', function: { name: 'place_order', arguments: '{"confirmation_id":"forged"}' } },
                 ],
@@ -95,7 +99,7 @@ test('hosted tool-calling loop exposes only 6 non-committing tools, redacts conf
           {
             message: {
               role: 'assistant',
-              content: 'Review 1 × Mysore Masala Dosa for ₹292.00. Confirm to place.',
+              content: 'Which dishes would you like to explore?',
             },
           },
         ],
@@ -119,15 +123,8 @@ test('hosted tool-calling loop exposes only 6 non-committing tools, redacts conf
     max_total: 500,
     max_eta_minutes: null,
   }
-  const fakePreview: Preview = {
-    cart: emptyCart,
-    confirmation_id: 'SECRET_CONFIRM_TOKEN_12345678901234567890123',
-    expires_at: new Date(Date.now() + 300_000).toISOString(),
-    requires_second_confirmation: false,
-  }
 
   const invokedTools: string[] = []
-  let capturedPreview = null as Preview | null
   const events: any[] = []
 
   const answer = await runAgentLoop({
@@ -137,27 +134,22 @@ test('hosted tool-calling loop exposes only 6 non-committing tools, redacts conf
       endpoint: 'https://api.groq.com/openai/v1/chat/completions',
       apiKey: 'mock-only',
     },
-    userText: 'review my cart',
+    userText: 'show options',
     history: [],
     profile: { city: 'Bengaluru', diet: 'veg', allergens: ['peanut'], budget_inr: 500 },
     cart: emptyCart,
     call: (async (name: string) => {
       invokedTools.push(name)
-      if (name === 'preview_order') return fakePreview
+      if (name === 'view_cart') return {...emptyCart, confirmation_id:'SECRET_CONFIRM_TOKEN_12345678901234567890123'}
       throw Error('Unexpected tool: ' + name)
     }) as any,
-    onPreview: p => {
-      capturedPreview = p
-    },
     emit: e => events.push(e),
   })
 
-  assert.match(answer, /Confirm to place/)
-  assert.deepEqual(invokedTools, ['preview_order'])
-  assert.equal(capturedPreview?.confirmation_id, fakePreview.confirmation_id)
-  // Tool message sent back to model on round 2 must include TOOL_NOT_ALLOWED for place_order and NO confirmation_id.
+  assert.match(answer, /Which dishes/)
+  assert.deepEqual(invokedTools, ['view_cart'])
   const round2Messages = JSON.stringify(observedToolBodies[1].messages)
-  assert.match(round2Messages, /TOOL_NOT_ALLOWED/)
+  assert.equal(round2Messages.match(/TOOL_NOT_ALLOWED/g)?.length, 4)
   assert.doesNotMatch(round2Messages, /SECRET_CONFIRM_TOKEN/)
 
   const usage = events.find(e => e.type === 'usage')
@@ -252,7 +244,6 @@ test('parser vocabulary fixes and Ollama multi-round tool_calls serialization', 
     profile: { city: 'Bengaluru', diet: 'veg', allergens: [], budget_inr: 500 },
     cart: emptyCart,
     call: (async () => emptyCart) as any,
-    onPreview: () => {},
     emit: () => {},
   })
   assert.equal(reply, 'Your cart is empty.')
@@ -328,7 +319,6 @@ test('nvidia-chat streams SSE tool calls and live text deltas, wraps untrusted d
     profile: { city: 'Bengaluru', diet: 'veg', allergens: ['peanut'], budget_inr: 500 },
     cart: emptyCart,
     call: (async () => ({ restaurants: [], next_cursor: null })) as any,
-    onPreview: () => {},
     onTextDelta: chunk => streamedDeltas.push(chunk),
     emit: () => {},
   })

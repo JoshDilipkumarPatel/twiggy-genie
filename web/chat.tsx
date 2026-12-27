@@ -3,7 +3,7 @@ import { ArrowUp, Camera, Check, Copy, ChevronRight, CircleAlert, CloudRain, Fla
 import { Voice } from './voice.tsx'
 import { artwork, icon } from './account.tsx'
 import { DishCards } from './cards.tsx'
-import { api, explain, label, type Cart, type ChatState, type ContextSuggestion, type DishCard, type Profile, type QuickAction, type ShieldNotice, type Trace, type Turn, type Usage, type VisionResult } from './api.ts'
+import { api, explain, label, RequestError, type Cart, type ChatState, type ContextSuggestion, type DishCard, type Profile, type QuickAction, type ShieldNotice, type Trace, type Turn, type Usage, type VisionResult } from './api.ts'
 
 export type Streaming = {
   input: string
@@ -195,6 +195,7 @@ export function Chat({
   onEditCard,
   onViewMenu,
   onVisionError,
+  onUnauthorized,
   children,
   error,
   clearError,
@@ -213,6 +214,7 @@ export function Chat({
   onEditCard?: (dishId: string, quantity: number) => void
   onViewMenu: (card: DishCard) => void
   onVisionError: (msg: string) => void
+  onUnauthorized?: () => void
   children: ReactNode
   error: string
   clearError: () => void
@@ -271,12 +273,13 @@ export function Chat({
       const result = await api<VisionResult>('vision/craving', {
         image_base64: base64,
         mime_type: mime,
-        ...(draft.trim() ? { note: draft.trim() } : {}),
+        ...(draft.trim() ? { note: draft.trim().slice(0, 240) } : {}),
       })
       setDraft('')
       void send({ text: result.prompt, pending_id: state.pending?.id })
     } catch (cause) {
-      onVisionError(explain(cause))
+      if (cause instanceof RequestError && cause.code === 'UNAUTHORIZED') onUnauthorized?.()
+      else onVisionError(explain(cause))
     } finally {
       setScanning(false)
     }

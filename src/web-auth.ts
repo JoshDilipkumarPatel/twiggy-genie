@@ -23,13 +23,14 @@ import {
 } from './accounts.ts'
 import { cities } from './data/config.ts'
 import { Fault } from './errors.ts'
+import { publishRealtime } from './realtime.ts'
 import { syncPersonalPreset } from './preferences.ts'
 
 export const port = Number(process.env.PORT ?? 4317)
 export const localOrigin = 'http://127.0.0.1:' + port
 export const localhostOrigin = 'http://localhost:' + port
 
-const publicValue = process.env.PUBLIC_ORIGIN
+const publicValue = process.env.TWIGGY_LOCAL_ORIGIN === '1' ? undefined : process.env.PUBLIC_ORIGIN
 export const origin = publicValue ?? localOrigin
 const publicUrl = new URL(origin)
 if (
@@ -133,7 +134,12 @@ export function baseApp() {
     if (!healthProbe && !allowedHosts.has(normalizeHost(req.headers.host)) && !internalMcp) {
       throw new Fault('INVALID_HOST', 403)
     }
-    if (req.path !== '/mcp' && req.headers.origin && !allowedOrigins.has(req.headers.origin)) {
+    const oauthCorsPath =
+      req.path === '/.well-known/oauth-protected-resource' ||
+      req.path === '/.well-known/oauth-authorization-server' ||
+      req.path === '/oauth/register' ||
+      req.path === '/oauth/token'
+    if (req.path !== '/mcp' && !oauthCorsPath && req.headers.origin && !allowedOrigins.has(req.headers.origin)) {
       throw new Fault('INVALID_ORIGIN', 403)
     }
     next()
@@ -204,6 +210,7 @@ export function webRoutes() {
     const profile = memberProfile.parse(req.body)
     await updateProfile(res.locals.userId, profile)
     await syncPersonalPreset(res.locals.userId, profile)
+    publishRealtime({ kind: 'group', userId: res.locals.userId, notice: {} })
     res.json(await getProfile(res.locals.userId))
   })
   return router
