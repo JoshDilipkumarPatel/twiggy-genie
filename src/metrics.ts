@@ -1,4 +1,4 @@
-export type RealtimeMode = 'pg_listen_notify' | 'local_fallback'
+export type RealtimeMode = 'pg_listen_notify' | 'local_fallback' | 'on_demand_poll'
 
 export type RecentEvent = {
   at: string

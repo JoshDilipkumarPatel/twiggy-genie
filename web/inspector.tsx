@@ -5,7 +5,7 @@ import { api, explain, label, RequestError } from './api.ts'
 
 type ObservabilitySnapshot = {
   planner:string
-  realtime_mode: 'pg_listen_notify' | 'local_fallback'
+  realtime_mode: 'pg_listen_notify' | 'local_fallback' | 'on_demand_poll'
   sse_connections: { orders: number; group: number }
   tools: Array<{ name: string; calls: number; errors: number; p50_ms: number; p95_ms: number }>
   guardrails: Record<string, number>
@@ -80,7 +80,7 @@ export function Inspector({ close, onUnauthorized }: { close: () => void; onUnau
             <div className="inspector-grid">
               <div className="inspector-stat">
                 <small>Realtime bus</small>
-                <strong>{data.realtime_mode === 'pg_listen_notify' ? 'Postgres LISTEN/NOTIFY' : 'Local fallback'}</strong>
+                <strong>{data.realtime_mode === 'pg_listen_notify' ? 'Postgres LISTEN/NOTIFY' : data.realtime_mode === 'on_demand_poll' ? 'On-demand database updates' : 'Local fallback'}</strong>
               </div>
               <div className="inspector-stat">
                 <small>Active SSE</small>

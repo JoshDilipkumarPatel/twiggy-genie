@@ -13,7 +13,7 @@ import { databaseReady } from './readiness.ts'
 import { genieRoutes } from './genie/routes.ts'
 import { registerMcp } from './mcp.ts'
 import { configureHooks } from './hooks.ts'
-import { recordToolCall, renderPrometheusMetrics } from './metrics.ts'
+import { recordToolCall, renderPrometheusMetrics, setRealtimeMode } from './metrics.ts'
 import { publishRealtime, subscribeRealtime, closeAllStreams, startRealtimeListener } from './realtime.ts'
 import { baseApp, errors, isLoopbackAddress, limit, origin, port, defaultJson, redactLogText } from './app.ts'
 import { requireSession, requireWebRequest, webRoutes } from './web-auth.ts'
@@ -89,6 +89,16 @@ export async function startServer(reserved?: Server) {
     res.set('Content-Type', 'text/plain; version=0.0.4; charset=utf-8').send(renderPrometheusMetrics())
   })
   app.use(limit(1200))
+  // Serverless containers may suspend between requests; enforce expiry in auth
+  // and reclaim expired test accounts only when serving actual traffic.
+  let lastCleanup = 0
+  app.use(async (req, _res, next) => {
+    if (runtime.onDemand && /^(\/api\/|\/mcp(?:\/|$)|\/oauth\/)/.test(req.path) && Date.now() - lastCleanup >= 300_000) {
+      lastCleanup = Date.now()
+      await cleanup().catch(error => logBackgroundError('session_cleanup', error))
+    }
+    next()
+  })
   // Authenticate before accepting an image. The normal JSON limit applies everywhere else.
   app.post('/api/vision/craving', requireWebRequest, requireSession, limit(10),
     express.json({ limit:'4mb', strict:true }), async (req,res) => {
@@ -131,12 +141,13 @@ export async function startServer(reserved?: Server) {
   server.keepAliveTimeout = 65_000
   server.headersTimeout = 66_000
   server.requestTimeout = 30_000
-  const realtime = await startRealtimeListener()
+  const realtime = runtime.onDemand ? undefined : await startRealtimeListener()
+  if (runtime.onDemand) setRealtimeMode('on_demand_poll')
 
   let busy = false
   let activeSim: Promise<void> | undefined
   let activeCleanup: Promise<void> | undefined
-  const simulation = setInterval(() => {
+  const simulation = runtime.onDemand ? undefined : setInterval(() => {
     if (busy) return
     busy = true
     activeSim = advanceOrders()
@@ -148,7 +159,7 @@ export async function startServer(reserved?: Server) {
       })
   }, 1000)
 
-  const expiry = setInterval(() => {
+  const expiry = runtime.onDemand ? undefined : setInterval(() => {
     if (activeCleanup) return
     activeCleanup = cleanup()
       .catch(error => logBackgroundError('session_cleanup', error))
@@ -165,7 +176,7 @@ export async function startServer(reserved?: Server) {
     stopPromise ??= Promise.allSettled([
       activeSim,
       activeCleanup,
-      realtime.stop().catch(error => logBackgroundError('realtime_stop', error)),
+      realtime?.stop().catch(error => logBackgroundError('realtime_stop', error)),
     ]).then(() => undefined)
     return stopPromise
   }

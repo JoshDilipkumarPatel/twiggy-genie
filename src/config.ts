@@ -8,6 +8,7 @@ function integer(key:string, fallback:number, max:number) {
 export const runtime = {
   get test() { return process.env.NODE_ENV === 'test' },
   get production() { return process.env.NODE_ENV === 'production' },
+  get onDemand() { return process.env.TWIGGY_ON_DEMAND === '1' },
   get offlineWeather() { return this.test || process.env.TWIGGY_WEATHER_OFFLINE === '1' },
   get fallback() { return process.env.GENIE_FALLBACK_OFFLINE === '1' || (this.production && process.env.GENIE_FALLBACK_OFFLINE !== '0') },
   get localInspector() { return process.env.MCP_ALLOW_LOCAL_INSPECTOR === '1' || (!this.production && process.env.MCP_ALLOW_LOCAL_INSPECTOR !== '0') },

@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto'
+import { runtime } from './config.ts'
 import { EventEmitter } from 'node:events'
 import type { Response } from 'express'
 import pg from 'pg'
@@ -36,6 +37,9 @@ function emitLocal(event: RealtimeEvent) {
 // LISTEN/NOTIFY so sibling replicas push SSE updates with zero external broker.
 export function publishRealtime(event: Omit<RealtimeEvent, 'originId'>) {
   emitLocal(event)
+  // On-demand instances reconcile from PostgreSQL snapshots rather than a
+  // resident LISTEN socket, which would keep a free database awake.
+  if (runtime.onDemand) return
   const payload = JSON.stringify({ ...event, originId: INSTANCE_ID })
   const payloadBytes = Buffer.byteLength(payload, 'utf8')
   if (payloadBytes > 7500) {
@@ -107,6 +111,7 @@ export async function openSseStream(opts: SseOptions) {
   let pendingNotice: Record<string, unknown> | undefined
   let lastSnapshot = ''
   let heartbeat: NodeJS.Timeout | undefined
+  let streamDeadline: NodeJS.Timeout | undefined
   let unsubscribeEvent: (() => void) | undefined
   let unsubscribeRevoke: (() => void) | undefined
 
@@ -116,6 +121,7 @@ export async function openSseStream(opts: SseOptions) {
     closed = true
     activeStreams.delete(closeStream)
     if (heartbeat) clearInterval(heartbeat)
+    if (streamDeadline) clearTimeout(streamDeadline)
     unsubscribeEvent?.()
     unsubscribeRevoke?.()
     const remaining = (counts.get(opts.userId) ?? 1) - 1
@@ -149,16 +155,17 @@ export async function openSseStream(opts: SseOptions) {
         closeStream()
         return
       }
-      if (heartbeatOnly && !opts.reconcileOnHeartbeat) {
+      if (heartbeatOnly && !opts.reconcileOnHeartbeat && !runtime.onDemand) {
         res.write('event: heartbeat\ndata: {}\n\n')
       } else {
         const snapshot = await opts.loadPayload(notice)
         if (closed) return
-        if (opts.kind === 'orders' && snapshot === lastSnapshot && heartbeatOnly) {
+        if ((runtime.onDemand || opts.kind === 'orders') && snapshot === lastSnapshot && heartbeatOnly) {
           res.write('event: heartbeat\ndata: {}\n\n')
         } else {
+          const retry = runtime.onDemand && !lastSnapshot ? 'retry: 3000\n' : ''
           lastSnapshot = snapshot
-          res.write(`event: ${opts.eventName}\ndata: ${snapshot}\n\n`)
+          res.write(`${retry}event: ${opts.eventName}\ndata: ${snapshot}\n\n`)
         }
       }
       if (res.writableLength > MAX_BUFFER_BYTES) closeStream()
@@ -181,7 +188,10 @@ export async function openSseStream(opts: SseOptions) {
   unsubscribeRevoke = opts.onRevoked(closeStream)
   heartbeat = setInterval(() => {
     void push(true)
-  }, HEARTBEAT_MS)
+  }, runtime.onDemand ? 3000 : HEARTBEAT_MS)
+  if (runtime.onDemand) {
+    streamDeadline = setTimeout(closeStream, 30_000)
+  }
 
   res.once('close', cleanup)
   if (res.closed || res.destroyed) {

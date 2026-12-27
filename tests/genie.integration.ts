@@ -228,7 +228,7 @@ test('Prompt-injection shield, interactive dish cards, preferences switcher, and
   const obsRes=await a.request('observability')
   assert.equal(obsRes.status,200)
   const obs=await obsRes.json()
-  assert.equal(obs.realtime_mode,'pg_listen_notify')
+  assert.equal(obs.realtime_mode,process.env.TWIGGY_ON_DEMAND === '1' ? 'on_demand_poll' : 'pg_listen_notify')
   assert.ok(obs.guardrail_blocks_total>=1)
   assert.ok(obs.tools.some((t:any)=>t.name==='add_to_cart'))
   assert.match(obs.oauth_discovery_url,/\/\.well-known\/oauth-protected-resource$/)

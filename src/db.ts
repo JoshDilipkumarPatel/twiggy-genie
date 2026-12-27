@@ -69,7 +69,8 @@ export function parseDatabaseConfig(databaseUrl: string) {
       : 5000
   const transactionPooling =
     url.searchParams.get('pgbouncer')?.toLowerCase() === 'true' ||
-    url.searchParams.get('pool_mode')?.toLowerCase() === 'transaction'
+    url.searchParams.get('pool_mode')?.toLowerCase() === 'transaction' ||
+    (url.hostname.includes('-pooler.') && url.hostname.endsWith('.neon.tech'))
 
   return {
     host: url.hostname,
@@ -108,7 +109,7 @@ export function sessionDatabase(config: typeof baseConfig & { transactionPooling
 }
 
 const sessionConfig = sessionDatabase({ ...baseConfig, transactionPooling },
-  databaseUrl && !runtime.test ? process.env.DATABASE_DIRECT_URL : undefined)
+  databaseUrl && !runtime.test ? (process.env.DATABASE_DIRECT_URL ?? process.env.DATABASE_URL_UNPOOLED) : undefined)
 export const getSessionConfig = () => sessionConfig
 const poolMax = runtime.poolSize
 export const chatLimit = runtime.chatLimit
