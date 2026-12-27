@@ -15,6 +15,14 @@ Twiggy Genie is a simulated food-ordering platform built on one shared commerce 
 - **Auth & Sessions:** OWASP-sized `scrypt` (`N=32768, r=8, p=1`, backwards-compatible with legacy `N=131072` hashes), per-email failure throttling + per-IP rate limiting (with `TRUST_PROXY` support), HttpOnly SameSite=Strict session cookies, CSRF origin + `X-Twiggy-Request` verification, and hashed 256-bit opaque bearer tokens with `parent_hash` cascading revocation.
 
 ## 3. System Architecture
+
+![Twiggy Genie System Architecture](docs/architecture.svg)
+
+*Source-backed architecture diagram generated with Archify (`docs/architecture.svg`). Web traffic enters through the Express 5 gateway (`Session + NDJSON`), while both Genie (using a scoped internal bearer token) and external MCP clients (`Claude`, `Cursor`, `MCP Inspector`, and `POST /api/eval/token` eval tests) pass through the exact same stateless `/mcp` and `Commerce & Policy Engine` boundary. Optional LLM inference (`NVIDIA Nemotron` or `offline`) never receives checkout credentials or mutating write tools; order lifecycle transitions and group cart updates stream back over PostgreSQL `LISTEN/NOTIFY` and SSE.*
+
+<details>
+<summary>Mermaid source diagram</summary>
+
 ```mermaid
 flowchart LR
   B[React / Vite web app] -->|HttpOnly session + CSRF| API[Express /api]
@@ -36,17 +44,20 @@ flowchart LR
   X -.->|RFC 9728 discovery + S256| O
   API --> OBS[Metrics /metrics & Inspector]
 ```
+
+</details>
 - Genie calls the exact same `/mcp` boundary as external clients using a short-lived `genie`-scoped bearer token tied via `parent_hash` to the user's web session.
 - Genie reserves `place_order` and `cancel_order` for the authenticated approval handler. In the free-form browsing route the application allows only search, menu, cart reads and tracking. Constrained selectors may choose a server-validated edit or preview. The MCP client permits up to 20 calls per turn, including the edit and review after up to eight exact and eight fallback searches.
 - `preview_order` redacts `confirmation_id` and `high_value_confirmation_id` before returning tool output to the LLM; raw confirmation tokens stay encrypted in server-side AES-256-GCM state bound to `(userId, session)` via HKDF.
 
 ## 4. Data Model and Locking
-- **Identity (`migrations/001_identity_and_catalog.sql`, `004_genie_scope.sql`, `008_assistant_grants.sql`):** `users`, `profiles` (with `policy_version`, `budget_paise`, `diet`, canonical `allergens`, `city`, `address`, coordinates, `remember`), and `credentials` (hashed tokens, `audience` in `web | mcp | genie | assistant`, `parent_hash`, `expires_at`, `revoked_at`).
+- **Identity (`migrations/001_identity_and_catalog.sql`, `004_genie_scope.sql`, `008_assistant_grants.sql`, `015_credential_scope.sql`):** `users`, `profiles` (with `policy_version`, `budget_paise`, `diet`, canonical `allergens`, `city`, `address`, coordinates, `remember`), and `credentials` (hashed tokens, `audience` in `web | mcp | genie | assistant`, `scope` in `mcp:read | mcp:order | mcp:read mcp:order`, `parent_hash`, `expires_at`, `revoked_at`).
 - **Catalog (`001`, `006_official_metadata.sql`):** `restaurants`, `dishes`, `fixture_version` (origin + SHA-256 archive digest). Raw restaurant descriptions are stored only for audit and are never projected by commerce/MCP queries.
-- **Commerce (`002_commerce.sql`, `007_request_keys_created_at.sql`):** `carts`, `cart_items`, `request_keys` (with `created_at` and 24-hour purge in `cleanup()`), `previews`, `orders`, `order_items`, `order_events`.
+- **Commerce & Split Deliveries (`002_commerce.sql`, `007_request_keys_created_at.sql`, `010_deliveries.sql`):** `carts`, `cart_items` (multi-restaurant split deliveries keeping dish-to-kitchen integrity), `request_keys` (with `created_at` and 24-hour purge in `cleanup()`), `previews`, `orders` (`UNIQUE (user_id, confirmation_hash, restaurant_id)` for atomic split-cart idempotency), `order_items`, `order_events`.
 - **Chat (`005_chat.sql`):** `genie_chats` holding recent messages (including optional `cards`, `shield`, and `actions` quick-reply chips), AES-256-GCM sealed pending review / suggestion state (with 10-minute suggestion TTL and `policy_version` invalidation), and `last_order`.
-- **Product Preferences & Group Attribution (`011_product_features.sql`):** `group_contributions` (tracking who added each line for itemized bill splits summing to `cart.total_paise`) and `user_preferences` (household presets, saved addresses, COD/UPI payment choice, taste notes).
-- **OAuth 2.1 + PKCE (`012_oauth_pkce.sql`):** `oauth_clients` (strict https/loopback DCR registrations) and `oauth_codes` (single-use atomic S256 PKCE codes bound to user/session/redirect URI, issuing `assistant` tokens that cascade-revoke on logout).
+- **Group Links, Attribution & Preferences (`009_group_links.sql`, `011_product_features.sql`):** `group_links` (hashed 256-bit invite tokens with automatic `end_cart_share` trigger on cart reset), `group_contributions` (tracking who added each line for itemized bill splits summing to `cart.total_paise`), and `user_preferences` (household presets, saved addresses, COD/UPI payment choice, taste notes).
+- **OAuth 2.1 + PKCE (`012_oauth_pkce.sql`):** `oauth_clients` (strict https/loopback DCR registrations) and `oauth_codes` (single-use atomic S256 PKCE codes bound to user/session/redirect URI, issuing scoped `assistant` tokens that cascade-revoke on logout).
+- **Meals, Kitchen Notes & Delivery Feedback (`013_meals.sql`, `014_delivery_photos.sql`):** `meal_settings` (versioned taste profile, weekly/monthly budgets, saved recurring plans), `meal_feedback` (stars, portion sizing, delivery issue reports, fee credits), `kitchen_note` columns on `carts` and `orders`, and `delivery_photos` (capped ≤ 28 KB owner-removable private thumbnails).
 - **Read-Only vs. Mutating Locking:**
   - Read-only tools (`search_restaurants`, `get_menu`, `view_cart`, `track_order`) use lock-free read queries (`readContext`, `quoteReadOnly`, `trackOrderReadOnly`) and batched order reads (`listUserOrders`), avoiding `FOR UPDATE` contention and lazy cart inserts.
   - Mutating and commit tools (`add_to_cart`, `preview_order`, `place_order`, `cancel_order`, `resetCart`) run inside `READ COMMITTED` transactions acquiring locks in canonical order: `profiles -> carts -> previews -> orders`, with `FOR SHARE OF r, d` on catalog rows during cart/checkout quoting.
@@ -143,3 +154,14 @@ The chat composer has one voice control. The voice panel uses browser speech rec
 Genie removes shared limits before separating quantities and dish names. A brief pause can split speech into several browser results. The voice panel waits 1.1 seconds after the last final result and discards unfinished transcripts. In NVIDIA mode the server asks for structured dish names and quantities and checks them against the transcript. The model cannot supply checkout credentials, prices or permissions. A local parser handles known spellings when inference is unavailable.
 
 Genie checks each dish through MCP and compares eligible combinations of up to eight lines. It prefers fewer additional deliveries within the budget, then lower cost and shorter ETA. A single versioned cart edit rechecks the entire basket. On explicit orders Genie can add the eligible subset for review and reports skipped lines. Browsing a list leaves the cart unchanged. “Order these” rechecks the saved list with its original filters and cart version. A saved offer expires after ten minutes. A cart or profile change invalidates the offer. Spoken totals and delivery times come from the server quote.
+
+## 10. Architectural Trade-offs
+
+| Area | Chosen Approach | Alternative Considered | Rationale & Trade-off |
+| --- | --- | --- | --- |
+| **Agent Safety Boundary** | Hybrid server-controlled loop (`nvidia-hybrid` / `offline`): LLM interprets preferences, ranks eligible options, and parses spoken lists while server code owns allergens, diet, budget, quantities, and checkout tokens. | Unconstrained free-form LLM tool loop (`nvidia-chat`). | Unconstrained free-form calls scored only 14/40 strict (35%) and misread group budgets as unit prices. Server-bounded execution raises strict success to 34/40 (34/34 feasible) with 0 violations and 18/18 red-team passes, trading open-ended chit-chat freedom for deterministic safety. |
+| **MCP Transport & Auth** | Stateless Streamable HTTP `/mcp` with 256-bit opaque DB-hashed bearer tokens (`parent_hash` cascading logout revocation) + OAuth 2.1 S256 PKCE. | Stateful SSE sessions or stateless JWTs. | Stateless HTTP avoids sticky load-balancer state and lets any MCP client reconnect cleanly. Opaque hashed tokens cost one indexed DB lookup per request, but enable instant revocation on logout or `Disconnect all assistants` (impossible with long-lived JWTs). |
+| **Concurrency & Consistency** | `READ COMMITTED` transactions with canonical ascending lock order (`profiles → carts → previews → orders`), integer-paise arithmetic, and lock-free read-only discovery/tracking queries. | Eventual consistency or optimistic-only updates. | Guarantees zero deadlocks (even across multi-contributor group checkouts) and exactly-once order creation under 10x parallel retries, at the cost of serializing concurrent writes to the same cart. |
+| **Realtime & Simulation** | PostgreSQL `LISTEN/NOTIFY` (`twiggy_events`) + `FOR UPDATE SKIP LOCKED` 1-second simulator ticker inside the Express process, with 5s client SSE polling fallback. | External Redis/Kafka broker + separate worker fleet. | Keeps cloud deployment to one container + one managed PostgreSQL database with multi-replica SSE fan-out and zero extra infrastructure cost. Trade-off: `pg_notify` payloads cap below 8 KB (handled cleanly by sending user-scoped invalidations rather than full payloads). |
+| **Allergens & Untrusted Catalog Data** | Fail-closed `ALLERGEN_UNKNOWN` on `NULL` metadata, `wheat → gluten` canonical mapping, and stripping raw restaurant `description` columns from every SQL query. | Best-effort keyword scanning or passing descriptions to the LLM with prompt warnings. | Eliminates indirect prompt injections structurally (8/8 injected kitchens leak 0 bytes) and never gambles on missing allergen metadata, trading slightly lower recall on incomplete third-party rows for strict consumer safety. |
+| **Bilingual Voice & Chat** | Browser Web Speech API (`en-IN` / `hi-IN`) + deterministic Devanagari transliteration (`src/genie/devanagari.ts`) + action-bound spoken confirmation phrases. | Paid server-side ASR/TTS audio streaming pipeline. | Zero per-minute speech API billing and sub-second voice interactivity in Chrome/Edge with no raw audio stored on the server. Trade-off: speech recognition accuracy depends on the client browser's speech engine rather than a custom Whisper model. |

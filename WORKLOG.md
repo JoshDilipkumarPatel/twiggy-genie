@@ -91,6 +91,14 @@
 - The latest local run passed TypeScript, the production build, 35 unit tests and three official catalogue checks. The latter include all 40 prompt parses, 3,000 dishes and an official SDK client using loopback HTTP and read-side database doubles.
 - Docker Desktop denied this session access to the engine. The database integration, browser, adversarial and 40-intent results above describe earlier runs. Run `npm run verify` with Docker access and check the deployed service before submitting.
 
+## Final verification, bilingual voice, Order History & Archify architecture (27 December 2026)
+
+- Hardened OAuth credential scopes (`migrations/015_credential_scope.sql`), dynamic group contributor privacy/locks, hybrid routing, and Meals/Lunch Club flows (`475624f`).
+- Added browser-safe Devanagari transliteration (`src/genie/devanagari.ts`), spoken Hindi budgets/durations/allergens/ordinals/swaps/action-bound consent, and an `EN / Hinglish` (`en-IN`) ↔ `हिन्दी` (`hi-IN`) voice recognition & TTS toggle (`d83292a`).
+- Re-ran the full 9-stage `npm run verify` with real Docker PostgreSQL 16 containers: `typecheck`, `39/39` unit tests, production build, `3/3` catalog checks, `71/71` synthetic PostgreSQL tests, `53/53` official PostgreSQL tests, `40/40` handling / `34/40` strict (`34/34` feasible, `0` violations, `6/6` recovery, `14/14` supplemental), and `18/18` red-team checks (`0` bypasses).
+- Fixed an Order History CSS Grid clipping regression where `.orders-view` compressed cards with 5+ orders, upgraded expanded order receipts with itemized subtotal/delivery/total lines, verified 8-order desktop & mobile scrolling (`0` clipped cards), and confirmed `delivery-check.ts`, `meal-check.ts`, `browser-check.ts`, and `voice-check.ts` (`b7eeb60`).
+- Generated a source-backed Archify system architecture diagram (`docs/architecture.svg`), added full migration `001`–`015` data model & explicit trade-offs to `ARCHITECTURE.md`, and completed the `README.md` test logins, feature status matrix, and AI usage log.
+
 ## AI Assistance Disclosure
 
 AI coding assistants helped draft the architecture, implement features, review code, write documentation and generate tests. The dated verification notes distinguish recorded benchmarks from checks on the current changes.

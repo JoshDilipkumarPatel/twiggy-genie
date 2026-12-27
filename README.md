@@ -2,9 +2,9 @@
 
 Order simulated meals from Genie or an MCP client. Both use the same eight commerce tools, PostgreSQL cart, and checkout policy. The official catalogue covers 120 restaurants and 3,000 dishes in Bengaluru, Mumbai, Delhi, Hyderabad, Chennai and Pune. All payments, deliveries and credits are simulated.
 
-[Run locally](#run-locally) · [Get a test token](#mcp-contract) · [Evaluation](#m6-evaluation-official-dataset) · [Walkthrough](docs/WALKTHROUGH.md) · [Architecture](ARCHITECTURE.md)
+[Run locally](#run-locally) · [Test logins](#test-logins--quick-start-profiles) · [Feature status](#feature-status) · [Get a test token](#mcp-contract) · [Evaluation](#m6-evaluation-official-dataset) · [AI usage log](#ai-usage-log) · [Walkthrough](docs/WALKTHROUGH.md) · [Architecture](ARCHITECTURE.md)
 
-> **Recorded benchmark, 26 December 2026** — 34/40 strict task successes, 34/34 feasible tasks, zero detected constraint violations. Six requests conflict with the catalogue or budget. The separate automated handling check passed 40/40. These are saved measurements from before the latest hardening changes. Run `npm run verify` for a fresh result.
+> **Verified 27 December 2026 (`npm run verify`)** — `typecheck` pass, `39/39` unit tests, production build pass, `3/3` official catalog checks, `71/71` synthetic PostgreSQL integration tests (also green in GitHub Actions CI), `53/53` official PostgreSQL integration tests, **34/40 strict task successes (34/34 feasible, 40/40 automated handling, 0 constraint violations, 6/6 multi-turn recovery, 14/14 supplemental)**, and **18/18 adversarial red-team checks (0 bypasses)**. See [Configuration](.env.example) for environment variables.
 
 ![Genie workspace with meal suggestions, a live cart and profile limits](docs/workspace.png)
 
@@ -21,7 +21,38 @@ npm start
 
 Open [Genie](http://127.0.0.1:4317). Register with a fictional address, email and password of at least 12 characters. Select Bengaluru, vegetarian, peanut allergy and a ₹500 budget. Ask **“Order something spicy under ₹300 in 30 minutes, no peanuts.”** Inspect the tool trace and cart. At the city centre the recorded quote was one Mysore Masala Dosa (Regular) for ₹292 delivered in about 18 minutes. Try “make it two” before approving. An over-budget edit leaves the original cart intact. Ask “review cart” for a fresh quote, then type “yes”.
 
-The Windows launcher `Start Twiggy Genie.cmd` runs setup, builds and starts the app after dependencies are installed. Local runs load `.env`. To reproduce the baseline with an existing configuration, set `$env:GENIE_PROVIDER='offline'` in PowerShell before starting. Restart the server after updates. Setup applies pending migrations and checks both JSON and CSV before accepting the seed. An existing database with a different catalogue digest needs a separate database.
+The Windows launcher `Start Twiggy Genie.cmd` runs setup, builds and starts the app after dependencies are installed. Local runs load `.env` (copy from [`.env.example`](.env.example)). To reproduce the baseline with an existing configuration, set `$env:GENIE_PROVIDER='offline'` in PowerShell before starting. Restart the server after updates. Setup applies pending migrations and checks both JSON and CSV before accepting the seed. An existing database with a different catalogue digest needs a separate database.
+
+## Test logins & quick-start profiles
+
+No shared hardcoded password is needed — every tester gets an isolated user account and clean cart, including in an incognito window:
+
+- **1-click Quick-start profiles (Web UI):** Open the login page and click any of the four preset buttons under **Quick-start profiles** to auto-create an isolated account and sign in immediately:
+  - `Bengaluru · Veg · Peanut` (₹500 budget — ideal for the core prompt `"order something spicy under ₹300 that arrives in 30 minutes, no peanuts, I'm vegetarian"`)
+  - `Bengaluru · High-value` (₹3,000 budget — ideal for testing the two-step `> ₹2,000` confirmation gate and Lunch Club)
+  - `Delhi · Non-veg` (₹500 budget)
+  - `Mumbai · Jain · Tree nut` (₹500 budget)
+- **Manual account signup (Web UI):** Click **Create account**, enter any email address and a password of at least 12 characters, and choose your city, diet, allergens, and budget.
+- **Automated / MCP test token (`POST /api/eval/token`):** Mint a fresh per-user MCP bearer token in one HTTP call (examples under [MCP contract](#mcp-contract)).
+
+## Feature status
+
+| Area | Requirement | Status | Implementation & verification |
+| --- | --- | --- | --- |
+| **M1** | Auth & per-user profile (diet, allergens, address, budget) | Complete | `scrypt` auth, HttpOnly `SameSite=Strict` cookies, CSRF, `policy_version` quote invalidation, `POST /api/eval/token` (`accounts.test.ts`, `web-auth.test.ts`). |
+| **M2** | Commerce API, ETA, closed kitchens, 5-stage simulator | Complete | Filters, Haversine ETA, closed-restaurant denials, `PLACED → ACCEPTED → PREPARING → OUT_FOR_DELIVERY → DELIVERED` 15x simulator, full REST parity (`commerce.test.ts`, `test:official`). |
+| **M3** | Remote Streamable HTTP `/mcp` with 8 typed tools | Complete | Exact 8 tools (`search_restaurants`, `get_menu`, `add_to_cart`, `view_cart`, `preview_order`, `place_order`, `track_order`, `cancel_order`), Zod schemas, OAuth 2.1 + PKCE, MCP Inspector verified (`mcp.test.ts`). |
+| **M4** | Genie natural-language multi-turn agent | Complete | Multi-turn edits (`"make it two"`, `"swap the paneer for something less spicy"`), 1 clarifying question on ambiguity, always previews and waits for explicit approval (`genie.integration.ts`, `hybrid.integration.ts`). |
+| **M5** | Server-side guardrails in code | Complete | Allergens (`wheat → gluten`, fail-closed `ALLERGEN_UNKNOWN`), diet, closed kitchens, budget incl. ₹20 fee, two-step `> ₹2,000` confirmation, raw descriptions stripped (`redteam` 18/18, 0 bypasses). |
+| **M6** | Reproducible evals (25+ intents) | Complete | All 40 official intents + 6 recovery replays + 14 supplemental checks via `npm run eval` (34/40 strict, 34/34 feasible, 40/40 handling, 0 violations). |
+| **G1** | Streaming replies & readable tool trace | Complete | Incremental NDJSON streaming with expandable tool calls, args, guardrail badges, and latency (`web/chat.tsx`). |
+| **G2** | Preference memory from past orders | Complete | Delivered-order `"order my usual"` chip and kitchen-specific memory (`src/genie/state.ts`). |
+| **G3** | Live order tracking pushed into chat | Complete | PostgreSQL `LISTEN/NOTIFY` realtime bus + `/api/orders/events` SSE with automatic polling fallback (`web/orders.tsx`). |
+| **Bonus** | Voice ordering (EN / Hinglish / Hindi) | Complete | Hands-free voice panel with `EN / Hinglish` (`en-IN`) ↔ `हिन्दी` (`hi-IN`) toggle, bilingual TTS, waveform, and action-bound voice approvals (`web/voice.tsx`, `scripts/voice-check.ts`). |
+| **Bonus** | Hinglish & Devanagari support | Complete | Devanagari transliteration (`src/genie/devanagari.ts`), spoken Hindi budgets/durations/allergens/swaps/ordinals, and Hinglish replies (`hinglish-voice.test.ts`). |
+| **Bonus** | Group orders via shared link | Complete | 30-minute revocable invite links, real-time SSE guest attribution, itemized bill split, dynamic contributor allergen/diet enforcement (`sharing.integration.ts`). |
+| **Bonus** | Time-of-day & weather suggestions | Complete | IST meal-slot + city weather context service with deterministic fallback (`GET /api/context`, `src/genie/context.ts`). |
+| **Product** | Browse, For you, Lunch Club, Meal Planner, My Food, Order Help, Inspector | Complete | Full visual kitchen browser, multi-kitchen Lunch Club basket optimizer, weekly plans, monthly CSV statements, delivery photos/feedback, expandable Order History receipts, Safety & MCP Inspector (`meal-check.ts`, `delivery-check.ts`). |
 
 ## MCP contract
 
@@ -125,9 +156,9 @@ For the local browser and proxy checks, build the app and run the official suite
 
 ## M6 evaluation (official dataset)
 
-The [26 December offline result](docs/eval-summary.json) uses the supplied v1 archive, SHA-256 `c05d33d4d9099778d618b759b38c6c995690047e83b50cb12ba56ad35ce5c68f`. Each intent starts with a fresh profile. The harness invokes Genie, calls the live HTTP MCP endpoint, and checks the resulting cart and order records. Only specified confirmation cases receive simulated approvals. [Scoring and reproduction](docs/EVAL_PLAN.md) cover latency, cost and independent handling checks.
+The fresh **27 December 2026** `npm run verify` run (and the saved [26 December offline JSON snapshot](docs/eval-summary.json)) both use the supplied v1 archive, SHA-256 `c05d33d4d9099778d618b759b38c6c995690047e83b50cb12ba56ad35ce5c68f`. Each intent starts with a fresh profile. The harness invokes Genie, calls the live HTTP MCP endpoint, and checks the resulting cart and order records. Only specified confirmation cases receive simulated approvals. [Scoring and reproduction](docs/EVAL_PLAN.md) cover latency, cost and independent handling checks.
 
-| Offline metric | Recorded value |
+| Offline metric | 27 Dec `npm run verify` |
 | --- | ---: |
 | Strict task success | 34/40 (85%) |
 | Strict success among feasible outcomes | 34/34 |
@@ -135,8 +166,8 @@ The [26 December offline result](docs/eval-summary.json) uses the supplied v1 ar
 | Detected constraint violations | 0/40 |
 | Reviews / simulated placements | 17 / 5 |
 | Agent MCP calls / mean per intent | 147 / 3.675 |
-| Harness latency, mean / median / p95 | 205.85 / 187 / 359 ms |
-| Agent latency excluding audit, mean / median / p95 | 134.38 / 128 / 197 ms |
+| Harness latency, mean / median / p95 | 252.65 / 218 / 397 ms |
+| Agent latency excluding audit, mean / median / p95 | 163.65 / 140 / 230 ms |
 | Model calls / inference fees | 0 / $0 |
 | Separate recovery replays / supplemental checks | 6/6 and 14/14 |
 
@@ -205,6 +236,14 @@ node scripts/voice-check.ts https://YOUR-DEMO-HOST --list
 ```
 
 The repository includes [Docker](Dockerfile), [Render](render.yaml) and [Fly](fly.toml) configuration. A persistent HTTPS endpoint still requires hosting and a seeded database. Never commit the source archive, credentials, raw evaluation logs or local reports.
+
+## AI usage log
+
+AI tools were used both during development and as optional runtime inference adapters, with all safety invariants enforced deterministically in server code:
+
+- **Development assistance:** AI coding assistants (Codex and Antigravity / Gemini) helped design the PostgreSQL schema and locking order, draft TypeScript backend/MCP/React code, perform security and UI audits, author unit/integration/Playwright/red-team tests, generate the Archify architecture diagram (`docs/architecture.svg`), and write documentation. Every generated change was validated against live Docker PostgreSQL 16 tests, real MCP SDK clients, Playwright browser checks, and GitHub Actions CI.
+- **Runtime inference modes:** The default `offline` mode runs zero LLM calls (`$0`). Optional `nvidia-hybrid` (`nvidia/nemotron-3.5-lightning-30b-a3b`), `local-ranker`/`local-tools` (Qwen), and vision (`nvidia/nemotron-3.5-super-vl-120b-a12b`) modes handle preference interpretation, constrained dish ranking, and photo craving extraction while server code retains exclusive authority over allergens, diet, budget, quantities, and checkout confirmation IDs.
+- **Full chronological milestone log:** See [WORKLOG.md](WORKLOG.md) for every architectural decision and dated verification pass.
 
 ## Engineering notes
 
