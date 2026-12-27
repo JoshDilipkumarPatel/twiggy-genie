@@ -1,0 +1,160 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Twiggy Genie — Interactive Architecture & System Design</title>
+  <style>
+    :root {
+      color-scheme: light dark;
+      --bg: #f8f5ef;
+      --surface: #fffdf9;
+      --border: #e5ddd0;
+      --text: #1f1b16;
+      --muted: #5d544a;
+      --accent: #c85a32;
+      --accent-soft: #faeae2;
+      --teal: #0f766e;
+    }
+    @media (prefers-color-scheme: dark) {
+      :root {
+        --bg: #111317;
+        --surface: #191d24;
+        --border: #2b313c;
+        --text: #f3f4f6;
+        --muted: #a1a9b8;
+        --accent: #e07a52;
+        --accent-soft: #2e201b;
+        --teal: #2dd4bf;
+      }
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      line-height: 1.55;
+      padding: 2rem 1.25rem 3.5rem;
+    }
+    main { max-width: 980px; margin: 0 auto; }
+    header { margin-bottom: 2rem; }
+    .badge {
+      display: inline-block;
+      font-size: 0.78rem;
+      font-weight: 600;
+      letter-spacing: 0.03em;
+      text-transform: uppercase;
+      color: var(--accent);
+      background: var(--accent-soft);
+      padding: 0.28rem 0.65rem;
+      border-radius: 999px;
+      margin-bottom: 0.75rem;
+    }
+    h1 { margin: 0 0 0.5rem; font-size: clamp(1.75rem, 3vw, 2.35rem); letter-spacing: -0.02em; }
+    p.lead { margin: 0; color: var(--muted); max-width: 72ch; font-size: 1.03rem; }
+    .grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(300px, 1fr));
+      gap: 1.25rem;
+      margin: 2rem 0;
+    }
+    .card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 16px;
+      padding: 1.4rem;
+      display: flex;
+      flex-direction: column;
+      gap: 0.75rem;
+      transition: transform 160ms ease, border-color 160ms ease;
+    }
+    .card:hover { transform: translateY(-2px); border-color: var(--accent); }
+    .card h2 { margin: 0; font-size: 1.25rem; }
+    .card p { margin: 0; color: var(--muted); font-size: 0.95rem; flex: 1; }
+    .meta { font-size: 0.82rem; color: var(--teal); font-weight: 600; }
+    .actions { display: flex; flex-wrap: wrap; gap: 0.65rem; margin-top: 0.4rem; }
+    a.btn {
+      display: inline-flex;
+      align-items: center;
+      gap: 0.35rem;
+      padding: 0.58rem 0.95rem;
+      border-radius: 10px;
+      text-decoration: none;
+      font-weight: 600;
+      font-size: 0.92rem;
+    }
+    a.btn-primary { background: var(--accent); color: #fff; }
+    a.btn-secondary { border: 1px solid var(--border); color: var(--text); background: transparent; }
+    .docs {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 16px;
+      padding: 1.2rem 1.4rem;
+    }
+    .docs h3 { margin: 0 0 0.6rem; font-size: 1rem; }
+    .docs ul { margin: 0; padding-left: 1.2rem; display: grid; gap: 0.35rem; }
+    .docs a { color: var(--teal); text-decoration: none; font-weight: 500; }
+    .docs a:hover { text-decoration: underline; }
+    footer { margin-top: 2rem; color: var(--muted); font-size: 0.85rem; }
+  </style>
+</head>
+<body>
+  <main>
+    <header>
+      <span class="badge">Twiggy Genie · Interactive Viewer</span>
+      <h1>Architecture &amp; System Design Diagrams</h1>
+      <p class="lead">
+        Source-backed, explorable Archify diagrams pinned to the Twiggy Genie codebase.
+        Click any component to inspect its pinned repository citations, pan/zoom, toggle light &amp; dark themes, or export SVG/PNG directly in your browser.
+      </p>
+    </header>
+
+    <section class="grid">
+      <article class="card">
+        <span class="meta">26 verified source citations · Components &amp; Trust Boundaries</span>
+        <h2>System Architecture</h2>
+        <p>
+          React 19 web client, external MCP clients, Express 5 gateway, Auth &amp; OAuth 2.1 PKCE,
+          modular Genie guarded agent, shared stateless <code>/mcp</code> &amp; Commerce/Policy authority,
+          PostgreSQL 16 (19 migrations), and LISTEN/NOTIFY SSE bus.
+        </p>
+        <div class="actions">
+          <a class="btn btn-primary" href="./architecture.html">Open Interactive View →</a>
+          <a class="btn btn-secondary" href="https://github.com/JoshDilipkumarPatel/twiggy-genie/blob/main/ARCHITECTURE.md">Read ARCHITECTURE.md</a>
+        </div>
+      </article>
+
+      <article class="card">
+        <span class="meta">25 verified source citations · Pools, Locks &amp; Runtime</span>
+        <h2>Production System Design</h2>
+        <p>
+          Single-replica Fly.io / Render container behind HTTPS reverse proxy, Host/CSRF/rate-limit gates,
+          dual PostgreSQL pool isolation (<code>pool:8</code> vs <code>chatLocks:6</code>), non-blocking direct cart routes,
+          atomic PG AI quota &amp; vision gate, transactional checkout, and 1s simulator / 5m expiry GC.
+        </p>
+        <div class="actions">
+          <a class="btn btn-primary" href="./system-design.html">Open Interactive View →</a>
+          <a class="btn btn-secondary" href="https://github.com/JoshDilipkumarPatel/twiggy-genie/blob/main/SYSTEM_DESIGN.md">Read SYSTEM_DESIGN.md</a>
+        </div>
+      </article>
+    </section>
+
+    <section class="docs">
+      <h3>Repository Documentation</h3>
+      <ul>
+        <li><a href="https://github.com/JoshDilipkumarPatel/twiggy-genie">GitHub Repository (JoshDilipkumarPatel/twiggy-genie)</a></li>
+        <li><a href="https://github.com/JoshDilipkumarPatel/twiggy-genie/blob/main/README.md">README.md</a> — Quick start, feature status, MCP contract &amp; verified evaluation results</li>
+        <li><a href="https://github.com/JoshDilipkumarPatel/twiggy-genie/blob/main/ARCHITECTURE.md">ARCHITECTURE.md</a> — Module boundaries, data model &amp; architectural trade-offs</li>
+        <li><a href="https://github.com/JoshDilipkumarPatel/twiggy-genie/blob/main/SYSTEM_DESIGN.md">SYSTEM_DESIGN.md</a> — Request lifecycles, locking hierarchy, failure modes &amp; scaling roadmap</li>
+        <li><a href="https://github.com/JoshDilipkumarPatel/twiggy-genie/blob/main/SECURITY.md">SECURITY.md</a> — Threat model, controls &amp; remaining pre-release gates</li>
+        <li><a href="https://github.com/JoshDilipkumarPatel/twiggy-genie/blob/main/docs/RESEARCH.md">docs/RESEARCH.md</a> — Primary sources &amp; research-to-implementation mapping</li>
+      </ul>
+    </section>
+
+    <footer>
+      Generated with Archify · Simulated food ordering platform (no real payments or deliveries).
+    </footer>
+  </main>
+</body>
+</html>

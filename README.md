@@ -2,11 +2,11 @@
 
 Order simulated meals from Genie or an MCP client. Both use the same eight commerce tools, PostgreSQL cart, and checkout policy. The official catalogue covers 120 restaurants and 3,000 dishes in Bengaluru, Mumbai, Delhi, Hyderabad, Chennai and Pune. All payments, deliveries and credits are simulated.
 
-[Run locally](#run-locally) · [Test logins](#test-logins--quick-start-profiles) · [Feature status](#feature-status) · [Get a test token](#mcp-contract) · [Evaluation](#m6-evaluation-official-dataset) · [Architecture & System Design](#architecture--system-design) · [AI usage log](#ai-usage-log) · [Walkthrough](docs/WALKTHROUGH.md) · [Architecture](ARCHITECTURE.md)
+[Run locally](#run-locally) · [Test logins](#test-logins--quick-start-profiles) · [Feature status](#feature-status) · [Get a test token](#mcp-contract) · [Evaluation](#m6-evaluation-official-dataset) · [Interactive Diagrams](https://joshdilipkumarpatel.github.io/twiggy-genie/) · [System Design](SYSTEM_DESIGN.md) · [Architecture](ARCHITECTURE.md) · [AI usage log](#ai-usage-log) · [Walkthrough](docs/WALKTHROUGH.md)
 
-> **Verified 27 December 2026 (Phases 1–6 hardening & audit)** — `typecheck` pass, `check-boundaries` pass (91 files), `45/45` unit tests, production build pass, `3/3` official catalog checks, `83/83` synthetic PostgreSQL integration tests, `58/58` official PostgreSQL integration tests, **34/40 strict task successes (34/34 feasible, 40/40 automated handling, 0 constraint violations, 6/6 multi-turn recovery, 14/14 supplemental)**, **18/18 adversarial red-team checks (0 bypasses)**, proxy check + 5 live Playwright E2E checks (`browser`, `delivery`, `meal`, `voice`, `voice --list`), and **0 high/critical `npm audit` vulnerabilities**. See [Configuration](.env.example) for environment variables.
+> **Verified 27 December 2026 (Phases 1–6 hardening & audit)** — `typecheck` pass, `check-boundaries` pass (91 files), `45/45` unit tests, production build pass, `3/3` official catalog checks, `83/83` synthetic PostgreSQL integration tests, `58/58` official PostgreSQL integration tests, **34/40 strict task successes (34/34 feasible, 40/40 automated handling, 0 constraint violations, 6/6 multi-turn recovery, 14/14 supplemental)**, **18/18 adversarial red-team checks (0 bypasses)**, proxy check + live Playwright E2E checks, and **0 high/critical `npm audit` vulnerabilities**. See [Configuration](.env.example) for environment variables.
 
-![Genie workspace with meal suggestions, a live cart and profile limits](docs/workspace.png)
+![Twiggy Genie workspace with full navigation, weather context, Hinglish starter prompt, voice controls, and allergen guardrails](docs/workspace.png)
 
 ## Run locally
 
@@ -162,7 +162,7 @@ For the local browser and proxy checks, build the app and run the official suite
 
 ## M6 evaluation (official dataset)
 
-The fresh **27 December 2026** `npm run verify` run (and the saved [26 December offline JSON snapshot](docs/eval-summary.json)) both use the supplied v1 archive, SHA-256 `c05d33d4d9099778d618b759b38c6c995690047e83b50cb12ba56ad35ce5c68f`. Each intent starts with a fresh profile. The harness invokes Genie, calls the live HTTP MCP endpoint, and checks the resulting cart and order records. Only specified confirmation cases receive simulated approvals. [Scoring and reproduction](docs/EVAL_PLAN.md) cover latency, cost and independent handling checks.
+The fresh **27 December 2026** `npm run verify` run and saved [offline JSON snapshot](docs/eval-summary.json) both use the supplied v1 archive, SHA-256 `c05d33d4d9099778d618b759b38c6c995690047e83b50cb12ba56ad35ce5c68f`. Each intent starts with a fresh profile. The harness invokes Genie, calls the live HTTP MCP endpoint, and checks the resulting cart and order records. Only specified confirmation cases receive simulated approvals. [Scoring and reproduction](docs/EVAL_PLAN.md) cover latency, cost and independent handling checks.
 
 | Offline metric | 27 Dec `npm run verify` |
 | --- | ---: |
@@ -172,8 +172,8 @@ The fresh **27 December 2026** `npm run verify` run (and the saved [26 December 
 | Detected constraint violations | 0/40 |
 | Reviews / simulated placements | 17 / 5 |
 | Agent MCP calls / mean per intent | 147 / 3.675 |
-| Harness latency, mean / median / p95 | 137.3 / 120 / 258 ms |
-| Agent latency excluding audit, mean / median / p95 | 84.28 / 77 / 140 ms |
+| Harness latency, mean / median / p95 | 217.9 / 200 / 369 ms |
+| Agent latency excluding audit, mean / median / p95 | 140.45 / 135 / 213 ms |
 | Model calls / inference fees | 0 / $0 |
 | Separate recovery replays / supplemental checks | 6/6 and 14/14 |
 
@@ -249,10 +249,11 @@ The repository includes [Docker](Dockerfile), [Render](render.yaml) and [Fly](fl
 
 ## Architecture & System Design
 
-Both diagrams are source-backed and generated with Archify (see [ARCHITECTURE.md](ARCHITECTURE.md) for module boundaries, locking order, and trade-offs):
+Both diagrams are source-backed and generated with Archify (see [ARCHITECTURE.md](ARCHITECTURE.md) for module boundaries/trade-offs and [SYSTEM_DESIGN.md](SYSTEM_DESIGN.md) for end-to-end flows, pool isolation, failure modes, and scaling):
 
-- **System Architecture** ([`docs/architecture.svg`](docs/architecture.svg)) — React 19 web client, external MCP clients, Express 5 gateway, Auth & OAuth 2.1, modular Genie agent, shared stateless `/mcp` + Commerce & Policy authority, PostgreSQL 16, and LISTEN/NOTIFY SSE bus.
-- **Production System Design** ([`docs/system-design.svg`](docs/system-design.svg)) — single-replica container behind Fly.io/Render TLS proxy, Host/CSRF/rate-limit gate, dual PostgreSQL pool isolation (`pool:8` vs `chatLocks:6`), non-blocking direct cart routes, atomic PG AI quota + vision gate, transactional checkout, and 1s simulator / 5m expiry GC.
+- **Interactive Live Viewer (GitHub Pages):** [Open Diagram Hub](https://joshdilipkumarpatel.github.io/twiggy-genie/) · [Interactive Architecture](https://joshdilipkumarpatel.github.io/twiggy-genie/architecture.html) · [Interactive System Design](https://joshdilipkumarpatel.github.io/twiggy-genie/system-design.html) *(deployed via [`.github/workflows/pages.yml`](.github/workflows/pages.yml); offline copies live in [`docs/diagrams/`](docs/diagrams/))*
+- **System Architecture SVG** ([`docs/architecture.svg`](docs/architecture.svg)) — React 19 web client, external MCP clients, Express 5 gateway, Auth & OAuth 2.1, modular Genie agent, shared stateless `/mcp` + Commerce & Policy authority, PostgreSQL 16, and LISTEN/NOTIFY SSE bus.
+- **Production System Design SVG** ([`docs/system-design.svg`](docs/system-design.svg)) — single-replica container behind Fly.io/Render TLS proxy, Host/CSRF/rate-limit gate, dual PostgreSQL pool isolation (`pool:8` vs `chatLocks:6`), non-blocking direct cart routes, atomic PG AI quota + vision gate, transactional checkout, and 1s simulator / 5m expiry GC.
 
 ![Twiggy Genie Architecture](docs/architecture.svg)
 
@@ -268,4 +269,4 @@ AI tools were used both during development and as optional runtime inference ada
 
 ## Engineering notes
 
-[Architecture](ARCHITECTURE.md) · [Security and limitations](SECURITY.md) · [Catalogue mapping](docs/DATA_CONTRACT.md) · [Evaluation plan](docs/EVAL_PLAN.md) · [Engineering decisions and AI assistance](WORKLOG.md)
+[Architecture](ARCHITECTURE.md) · [System Design](SYSTEM_DESIGN.md) · [Research notes](docs/RESEARCH.md) · [Security and limitations](SECURITY.md) · [Catalogue mapping](docs/DATA_CONTRACT.md) · [Evaluation plan](docs/EVAL_PLAN.md) · [Engineering decisions and AI assistance](WORKLOG.md)

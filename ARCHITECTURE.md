@@ -18,13 +18,13 @@ Twiggy Genie is a simulated food-ordering platform built on one shared commerce 
 
 ![Twiggy Genie Architecture](docs/architecture.svg)
 
-*Source-backed architecture diagram generated with Archify (`docs/architecture.svg`). React 19 web traffic enters through the Express 5 gateway (`HTTPS + Cookie / NDJSON`), while both the Genie Guarded Agent (`flow`, `browse`, `cart-actions`, scoped internal genie bearer token) and external MCP clients (`Claude`, `Cursor`, `MCP Inspector`, and `POST /api/eval/token`) pass through the exact same stateless `/mcp` and `Commerce & Policy` authority. Optional AI & Weather APIs stay read-only and quota-capped; order lifecycle updates and group-cart changes push back over PostgreSQL `LISTEN/NOTIFY` and SSE.*
+*Source-backed architecture diagram generated with Archify ([SVG](docs/architecture.svg) · [Interactive Viewer](https://joshdilipkumarpatel.github.io/twiggy-genie/architecture.html) · [Offline HTML](docs/diagrams/architecture.html)). React 19 web traffic enters through the Express 5 gateway (`HTTPS + Cookie / NDJSON`), while both the Genie Guarded Agent (`flow`, `browse`, `cart-actions`, scoped internal genie bearer token) and external MCP clients (`Claude`, `Cursor`, `MCP Inspector`, and `POST /api/eval/token`) pass through the exact same stateless `/mcp` and `Commerce & Policy` authority. Optional AI & Weather APIs stay read-only and quota-capped; order lifecycle updates and group-cart changes push back over PostgreSQL `LISTEN/NOTIFY` and SSE.*
 
 ### Production System Design & Runtime Boundaries
 
 ![Twiggy Genie Production System Design](docs/system-design.svg)
 
-*Source-backed production system design diagram generated with Archify (`docs/system-design.svg`). A single-replica Node.js container sits behind an HTTPS reverse proxy (`Fly.io` / `Render`, `TRUST_PROXY=1`), enforcing Host/Origin/CSRF/rate-limit gates before splitting traffic across non-blocking REST/MCP handlers, advisory-locked Genie chat (`chatLocks` pool max 6, AES-256-GCM sealed pending state), and the PostgreSQL-backed AI Quota & Vision Gate (`hosted_quota`). Transactional checkout (`pool` max 8, canonical `FOR UPDATE` lock ordering, `> ₹2,000` two-step approval) and background workers (`1s` `SKIP LOCKED` simulator, `5m` batched expiry GC, bounded 3-stream/user SSE fan-out) share a single TLS-verified PostgreSQL 16 primary.*
+*Source-backed production system design diagram generated with Archify ([SVG](docs/system-design.svg) · [Interactive Viewer](https://joshdilipkumarpatel.github.io/twiggy-genie/system-design.html) · [Offline HTML](docs/diagrams/system-design.html)). See [SYSTEM_DESIGN.md](SYSTEM_DESIGN.md) for full request lifecycles, lock hierarchy, failure modes, and the horizontal scaling roadmap.*
 
 <details>
 <summary>Mermaid source diagram</summary>
