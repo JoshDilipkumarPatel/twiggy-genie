@@ -1,5 +1,7 @@
 # Twiggy Genie — Architecture and Implementation
 
+> **Live interactive diagram:** [Open interactive architecture diagram](https://joshdilipkumarpatel.github.io/twiggy-genie/architecture.html) | [All diagrams](https://joshdilipkumarpatel.github.io/twiggy-genie/)
+
 The official catalog, browser, proxy and MCP flows have been exercised locally. A remote SDK client exercised all eight tools over temporary HTTPS. Inspector independently read a fresh cart. The local Qwen run uses real inference. The NVIDIA benchmark used live hosted inference. Other hosted provider checks use mock responses.
 
 ## 1. Objective and Priorities

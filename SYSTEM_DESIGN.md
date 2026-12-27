@@ -1,7 +1,7 @@
 # Twiggy Genie — System Design
 
-> **Interactive Views (GitHub Pages):** [Open Diagram Hub](https://joshdilipkumarpatel.github.io/twiggy-genie/) · [Interactive System Design](https://joshdilipkumarpatel.github.io/twiggy-genie/system-design.html) · [Interactive Architecture](https://joshdilipkumarpatel.github.io/twiggy-genie/architecture.html)
-> *(Offline copies live in [`docs/diagrams/system-design.html`](docs/diagrams/system-design.html) and [`docs/diagrams/architecture.html`](docs/diagrams/architecture.html). Enable GitHub Pages via **Settings → Pages → Source: GitHub Actions** once to publish live.)*
+> **Live interactive diagram:** [Open interactive system design diagram](https://joshdilipkumarpatel.github.io/twiggy-genie/system-design.html) | [All diagrams](https://joshdilipkumarpatel.github.io/twiggy-genie/)
+> Offline copy: [`docs/diagrams/system-design.html`](docs/diagrams/system-design.html).
 
 ![Twiggy Genie Production System Design](docs/system-design.svg)
 
