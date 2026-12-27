@@ -108,7 +108,7 @@ export function sessionDatabase(config: typeof baseConfig & { transactionPooling
 }
 
 const sessionConfig = sessionDatabase({ ...baseConfig, transactionPooling },
-  databaseUrl && !runtime.test ? process.env.DATABASE_DIRECT_URL : undefined)
+  databaseUrl && !runtime.test ? (process.env.DATABASE_DIRECT_URL || process.env.DATABASE_URL_UNPOOLED) : undefined)
 export const getSessionConfig = () => sessionConfig
 const poolMax = runtime.poolSize
 export const chatLimit = runtime.chatLimit
