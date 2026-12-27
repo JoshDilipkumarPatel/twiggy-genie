@@ -2,9 +2,9 @@
 
 Order simulated meals from Genie or an MCP client. Both use the same eight commerce tools, PostgreSQL cart, and checkout policy. The official catalogue covers 120 restaurants and 3,000 dishes in Bengaluru, Mumbai, Delhi, Hyderabad, Chennai and Pune. All payments, deliveries and credits are simulated.
 
-[Run locally](#run-locally) · [Test logins](#test-logins--quick-start-profiles) · [Feature status](#feature-status) · [Get a test token](#mcp-contract) · [Evaluation](#m6-evaluation-official-dataset) · [AI usage log](#ai-usage-log) · [Walkthrough](docs/WALKTHROUGH.md) · [Architecture](ARCHITECTURE.md)
+[Run locally](#run-locally) · [Test logins](#test-logins--quick-start-profiles) · [Feature status](#feature-status) · [Get a test token](#mcp-contract) · [Evaluation](#m6-evaluation-official-dataset) · [Architecture & System Design](#architecture--system-design) · [AI usage log](#ai-usage-log) · [Walkthrough](docs/WALKTHROUGH.md) · [Architecture](ARCHITECTURE.md)
 
-> **Verified 27 December 2026 (Phases 1–6 hardening)** — `typecheck` pass, `check-boundaries` pass (84 files), `45/45` unit tests, production build pass, `3/3` official catalog checks, `82/82` synthetic PostgreSQL integration tests, `58/58` official PostgreSQL integration tests, **34/40 strict task successes (34/34 feasible, 40/40 automated handling, 0 constraint violations, 6/6 multi-turn recovery, 14/14 supplemental, 84.28 ms avg agent latency)**, **18/18 adversarial red-team checks (0 bypasses)**, proxy check + 5 live Playwright E2E checks (`browser`, `delivery`, `meal`, `voice`, `voice --list`), and **0 high/critical `npm audit` vulnerabilities**. See [Configuration](.env.example) for environment variables.
+> **Verified 27 December 2026 (Phases 1–6 hardening & audit)** — `typecheck` pass, `check-boundaries` pass (91 files), `45/45` unit tests, production build pass, `3/3` official catalog checks, `83/83` synthetic PostgreSQL integration tests, `58/58` official PostgreSQL integration tests, **34/40 strict task successes (34/34 feasible, 40/40 automated handling, 0 constraint violations, 6/6 multi-turn recovery, 14/14 supplemental)**, **18/18 adversarial red-team checks (0 bypasses)**, proxy check + 5 live Playwright E2E checks (`browser`, `delivery`, `meal`, `voice`, `voice --list`), and **0 high/critical `npm audit` vulnerabilities**. See [Configuration](.env.example) for environment variables.
 
 ![Genie workspace with meal suggestions, a live cart and profile limits](docs/workspace.png)
 
@@ -27,7 +27,7 @@ The Windows launcher `Start Twiggy Genie.cmd` runs setup, builds and starts the 
 
 No shared hardcoded password is needed — every tester gets an isolated user account and clean cart, including in an incognito window:
 
-- **1-click Quick-start profiles (Web UI):** Open the login page and click any of the four preset buttons under **Quick-start profiles** to auto-create an isolated account and sign in immediately:
+- **1-click Quick-start profiles (Web UI):** Open the login page and click any of the four preset buttons under **Quick-start profiles** to auto-create an isolated 24-hour expiring demo account (`POST /api/auth/demo`) and sign in immediately:
   - `Bengaluru · Veg · Peanut` (₹500 budget — ideal for the core prompt `"order something spicy under ₹300 that arrives in 30 minutes, no peanuts, I'm vegetarian"`)
   - `Bengaluru · High-value` (₹3,000 budget — ideal for testing the two-step `> ₹2,000` confirmation gate and Lunch Club)
   - `Delhi · Non-veg` (₹500 budget)
@@ -247,11 +247,22 @@ node scripts/voice-check.ts https://YOUR-DEMO-HOST --list
 
 The repository includes [Docker](Dockerfile), [Render](render.yaml) and [Fly](fly.toml) configuration. A persistent HTTPS endpoint still requires hosting and a seeded database. Never commit the source archive, credentials, raw evaluation logs or local reports.
 
+## Architecture & System Design
+
+Both diagrams are source-backed and generated with Archify (see [ARCHITECTURE.md](ARCHITECTURE.md) for module boundaries, locking order, and trade-offs):
+
+- **System Architecture** ([`docs/architecture.svg`](docs/architecture.svg)) — React 19 web client, external MCP clients, Express 5 gateway, Auth & OAuth 2.1, modular Genie agent, shared stateless `/mcp` + Commerce & Policy authority, PostgreSQL 16, and LISTEN/NOTIFY SSE bus.
+- **Production System Design** ([`docs/system-design.svg`](docs/system-design.svg)) — single-replica container behind Fly.io/Render TLS proxy, Host/CSRF/rate-limit gate, dual PostgreSQL pool isolation (`pool:8` vs `chatLocks:6`), non-blocking direct cart routes, atomic PG AI quota + vision gate, transactional checkout, and 1s simulator / 5m expiry GC.
+
+![Twiggy Genie Architecture](docs/architecture.svg)
+
+![Twiggy Genie Production System Design](docs/system-design.svg)
+
 ## AI usage log
 
 AI tools were used both during development and as optional runtime inference adapters, with all safety invariants enforced deterministically in server code:
 
-- **Development assistance:** AI coding assistants (Codex and Antigravity / Gemini) helped design the PostgreSQL schema and locking order, draft TypeScript backend/MCP/React code, perform security and UI audits, author unit/integration/Playwright/red-team tests, generate the Archify architecture diagram (`docs/architecture.svg`), and write documentation. Every generated change was validated against live Docker PostgreSQL 16 tests, real MCP SDK clients, Playwright browser checks, and GitHub Actions CI.
+- **Development assistance:** AI coding assistants (Codex and Antigravity / Gemini) helped design the PostgreSQL schema and locking order, draft TypeScript backend/MCP/React code, perform security and UI audits, author unit/integration/Playwright/red-team tests, generate the Archify architecture and system design diagrams (`docs/architecture.svg`, `docs/system-design.svg`), and write documentation. Every generated change was validated against live Docker PostgreSQL 16 tests, real MCP SDK clients, Playwright browser checks, and GitHub Actions CI.
 - **Runtime inference modes:** The default `offline` mode runs zero LLM calls (`$0`). Optional `nvidia-hybrid` (`nvidia/nemotron-3.5-lightning-30b-a3b`), `local-ranker`/`local-tools` (Qwen), and vision (`nvidia/nemotron-3.5-super-vl-120b-a12b`) modes handle preference interpretation, constrained dish ranking, and photo craving extraction while server code retains exclusive authority over allergens, diet, budget, quantities, and checkout confirmation IDs.
 - **Full chronological milestone log:** See [WORKLOG.md](WORKLOG.md) for every architectural decision and dated verification pass.
 
