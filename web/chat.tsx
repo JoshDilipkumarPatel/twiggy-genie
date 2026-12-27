@@ -3,6 +3,7 @@ import { ArrowUp, Camera, Check, Copy, ChevronRight, CircleAlert, CloudRain, Fla
 import { Voice } from './voice.tsx'
 import { artwork, icon } from './account.tsx'
 import { DishCards } from './cards.tsx'
+import { usesHinglish } from '../src/genie/hinglish.ts'
 import { api, explain, label, RequestError, type Cart, type ChatState, type ContextSuggestion, type DishCard, type Profile, type QuickAction, type ShieldNotice, type Trace, type Turn, type Usage, type VisionResult } from './api.ts'
 
 export type Streaming = {
@@ -49,8 +50,14 @@ function Steps({ trace, live = false }: { trace: Trace[], live?: boolean }) {
 function playAudio(text: string) {
   if (!window.speechSynthesis || !window.SpeechSynthesisUtterance) return
   window.speechSynthesis.cancel()
-  const utter = new SpeechSynthesisUtterance(text.replaceAll('₹', 'rupees ').replaceAll('×', ' times '))
-  utter.lang = 'en-IN'
+  const hindi = usesHinglish(text)
+  const utter = new SpeechSynthesisUtterance(text.replaceAll('₹', hindi ? 'rupaye ' : 'rupees ').replaceAll('×', ' times '))
+  const lang = hindi ? 'hi-IN' : 'en-IN'
+  utter.lang = lang
+  const voices = window.speechSynthesis.getVoices?.() ?? []
+  const voice = voices.find(v => v.lang.toLowerCase() === lang.toLowerCase())
+    ?? voices.find(v => v.lang.toLowerCase().startsWith(hindi ? 'hi' : 'en'))
+  if (voice) utter.voice = voice
   window.speechSynthesis.speak(utter)
 }
 

@@ -3,7 +3,7 @@ import { readdirSync } from 'node:fs'
 
 const unit = process.argv.includes('--unit')
 const independent = new Set([
-  'data', 'encoding', 'eval-heuristics', 'local-tools', 'meal-list', 'nvidia',
+  'data', 'encoding', 'eval-heuristics', 'hinglish-voice', 'local-tools', 'meal-list', 'nvidia',
   'provider', 'recovery', 'safety',
 ].map(name => name + '.test.ts'))
 const tests = readdirSync('tests').filter(f => unit ? independent.has(f) : f.endsWith('.test.ts')).map(f => 'tests/' + f)

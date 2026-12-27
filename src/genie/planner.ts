@@ -6,6 +6,7 @@ import { normalizeAllergens, paise } from '../policy.ts'
 import type { CallTool } from '../mcp-client.ts'
 import type { ProfileSummary } from './state.ts'
 import { consumeHostedQuota, resetHostedQuota } from './quota.ts'
+import { transliterateDevanagari } from './devanagari.ts'
 
 export const NVIDIA_CHAT_DEFAULT_MODEL = 'nvidia/nemotron-3.5-lightning-30b-a3b'
 export const NVIDIA_ENDPOINT = 'https://integrate.api.nvidia.com/v1/chat/completions'
@@ -99,7 +100,7 @@ export function mealTier(dish: { name: string; cuisine: string }, request: Reque
 }
 
 export function clean(text: string) {
-  return text.normalize('NFKC').toLowerCase().replace(/['’]/g, '').replace(/[.!?]+$/, '').trim()
+  return transliterateDevanagari(text).normalize('NFKC').toLowerCase().replace(/['’]/g, '').replace(/[.!?]+$/, '').trim()
 }
 
 export function count(value: string) {
@@ -107,6 +108,13 @@ export function count(value: string) {
   const n = /^\d+$/.test(value) ? Number(value) : words.indexOf(value)
   if (n < 1 || n > 20) throw new Fault('QUANTITY_LIMIT')
   return n
+}
+
+const hindiHundreds: Record<string, number> = {
+  ek: 1, do: 2, teen: 3, chaar: 4, char: 4, paanch: 5, panch: 5, chheh: 6, che: 6, saat: 7, aath: 8, nau: 9,
+}
+const hindiMinutes: Record<string, number> = {
+  pandra: 15, pandrah: 15, bees: 20, pachees: 25, pachis: 25, tees: 30, chalis: 40, paintalis: 45, pachas: 50, saath: 60,
 }
 
 // Normalize common Romanized Hindi phrases before applying the same policy parser.
@@ -117,6 +125,15 @@ export function hinglish(input: string) {
     .replace(/\b(?:from (?:a |an |the )?(?:different|another|other) (?:restaurant|kitchen)|(?:dusre|alag) restaurant se)\b/g, ' ')
     .replace(/\b(?:actually|also|as well|too|a little|id like|can i have|could i get|else|would|what about|how about|go ahead and|bhi|zara|thoda|mujhko|bhaiya|bhai)\b/g, ' ')
     .replace(/\b(?:a second|another) (?=[a-z])/g, ' ')
+    .replace(/\bdedh sau\b/g, '150')
+    .replace(/\bdhai sau\b/g, '250')
+    .replace(/\b(ek|do|teen|chaar|char|paanch|panch|chheh|che|saat|aath|nau)\s+sau\b/g, (_, n: string) => String(hindiHundreds[n] * 100))
+    .replace(/\bsau(?=\s*(?:rupaye|rupees?|rs\.?|inr|ke andar|tak|se kam)\b)/g, '100')
+    .replace(/\b(ek|do|teen|chaar|char|paanch|panch)\s+haza?ar\b|\b(ek|do|teen|chaar|char|paanch|panch)\s+hajar\b/g, (_, a?: string, b?: string) => String(hindiHundreds[(a ?? b)!] * 1000))
+    .replace(/\bhaza?ar\b|\bhajar\b/g, '1000')
+    .replace(/\baadh[ae]\s+ghant[ae]\b/g, '30 minutes')
+    .replace(/\b(?:ek|1)\s+ghant[ae]\b/g, '60 minutes')
+    .replace(/\b(pandra|pandrah|bees|pachees|pachis|tees|chalis|paintalis|pachas|saath)\s+min(?:ute)?s?\b/g, (_, m: string) => hindiMinutes[m] + ' minutes')
     .replace(/\b(?:add kar do|daal do|add karo)\b/g, 'add')
     .replace(/(?:₹\s*)?(\d+)\s*(?:rupaye|rupees|rs)?\s*(?:ke andar|tak|se kam)\b/g,
       (phrase, n) => (phrase.endsWith('se kam') ? 'less than ' : 'under ') + n)
@@ -124,13 +141,25 @@ export function hinglish(input: string) {
     .replace(/\b(?:kam (?:teekha|tikha|spicy)|(?:teekha|tikha|spicy) nahi)\b/g, 'mild')
     .replace(/\b(?:teekha|tikha|chatpata)\b/g, 'spicy')
     .replace(/\b(?:moongfali|mungfali|moongphali)\b/g, 'peanut')
-    .replace(/\b(?:doodh|dudh)\b/g, 'milk')
+    .replace(/\b(?:doodh|dudh|dahi)\b/g, 'milk')
+    .replace(/\b(?:gehun|gehu|aata)\b/g, 'wheat')
+    .replace(/\bkaju\b/g, 'cashew')
+    .replace(/\bbadam\b/g, 'almond')
+    .replace(/\bpista\b/g, 'pistachio')
+    .replace(/\bakhrot\b/g, 'walnut')
+    .replace(/\btil\b/g, 'sesame')
+    .replace(/\bmachh?li\b/g, 'fish')
+    .replace(/\bsoya\b/g, 'soy')
     .replace(/\banda\b/g, 'egg')
     .replace(/\bjhinga\b/g, 'shellfish')
+    .replace(/\bpyaaz\b/g, 'pyaz')
+    .replace(/\blasun\b/g, 'lehsun')
     .replace(/\bbina pyaz(?: aur| or)? lehsun(?: ke)?\b/g, 'jain')
     .replace(/\bbina pyaz(?: ke)?\b/g, 'jain')
-    .replace(/\b(?:bina|bagair)\s+([a-z]+)(?:\s+ke)?\b/g, ', no $1,')
-    .replace(/\b([a-z]+)\s+(?:mat daalna|nahi chahiye|nahi|ke bina)\b/g, ', no $1,')
+    .replace(/\b([a-z_]+)(?:\s+(?:aur|or|and)\s+([a-z_]+))?\s+(?:mat daalna|nahi chahiye|nahi|ke bina)\b/g,
+      (_, a: string, b?: string) => b ? `, no ${a} and ${b},` : `, no ${a},`)
+    .replace(/\b(?:bina|bagair)\s+([a-z_]+)(?:\s+(?:aur|or|and)\s+([a-z_]+))?(?:\s+ke)?\b/g,
+      (_, a: string, b?: string) => b ? `, no ${a} and ${b},` : `, no ${a},`)
     .replace(/\b(?:dikhao|batao|sujhao|suggest karo)\b/g, 'suggest')
     .replace(/\b(?:mangwa do|mangao|order kar do|order karo|la do|de do|lao)\b/g, 'order')
     .replace(/\b(?:shakahari|shaakahari)\b/g, 'vegetarian')
@@ -144,7 +173,9 @@ export function hinglish(input: string) {
     .replace(/\b(?:nashta|naashta)\b/g, 'breakfast')
     .replace(/\b(?:mujhe|mere liye|kuch|chahiye|hai|ho|aur|wala|waala)\b/g, ' ')
     .replace(/\bek\b/g, 'one')
-    .replace(/\bdo (?=(?:mysore|masala|dosa|paneer|chicken|idli|biryani)\b)/g, 'two ')
+    .replace(/\b(teen|chaar|char|paanch|panch|chheh|che|saat|aath|nau|das)(?=\s+(?:mysore|masala|dosa|paneer|chicken|idli|biryani|pav|vada|paratha|chole|samosa|chaat|naan|roti|thali|rice|dal|veg|kadai|butter|aloo|gobi|gulab|rasmalai|kulfi)\b)/g,
+      (_, n: string) => ({ teen: 'three', chaar: 'four', char: 'four', paanch: 'five', panch: 'five', chheh: 'six', che: 'six', saat: 'seven', aath: 'eight', nau: 'nine', das: 'ten' }[n] ?? n))
+    .replace(/\bdo (?=(?:mysore|masala|dosa|paneer|chicken|idli|biryani|pav|vada|paratha|chole|samosa|chaat|naan|roti|thali|rice|dal|veg|kadai|butter|aloo|gobi|gulab|rasmalai|kulfi)\b)/g, 'two ')
     .replace(/\s+/g, ' ').trim()
 }
 
@@ -195,7 +226,7 @@ function normalizeSpokenBudget(text: string): string {
   return out
 }
 
-export const negatedAction = /\b(?:dont|do not|never|not)\s+(?:want (?:you )?to |please )?(?:add|buy|order|place|checkout|confirm|cancel)\b/
+export const negatedAction = /\b(?:dont|do not|never|not)\s+(?:want (?:you )?to |please )?(?:add|buy|order|place|checkout|confirm|cancel)\b|\b(?:order|add|place|cancel)\s+mat\s+(?:karo|karna|kar)\b/
 
 // Deterministic offline request parser. Prices are requested caps only,
 // never a source of price truth or a way to relax profile/cart safety limits.

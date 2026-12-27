@@ -50,7 +50,7 @@ export const turnSchema = z.union([
   z.strictObject({ action: z.enum(['confirm', 'decline']), pending_id: z.uuid() }),
 ])
 
-const declines = new Set(['nahi', 'nahin', 'no', 'no thanks', 'decline', 'never mind', 'cancel review'])
+const declines = new Set(['nahi', 'nahin', 'mat karo', 'rehne do', 'chhodo', 'no', 'no thanks', 'decline', 'never mind', 'cancel review'])
 
 const fmt = (paiseAmount: number) => '₹' + (paiseAmount / 100).toFixed(2)
 
@@ -393,7 +393,7 @@ export async function runTurn(
     const normalized = clean(text)
     const command = commandFor(normalized)
     const mixed = usesHinglish(text) || (priorHistory.filter(m=>m.role==='user').slice(-2).some(m=>usesHinglish(m.text))
-      && /^(?:confirm|decline|yes|no|review cart|track order|[1-6]|add option [1-6]|make it \w+)$/.test(command))
+      && /^(?:confirm|decline|yes|no|review cart|track order|[1-6]|add option [1-6]|double it|add one more|make it \w+|swap .+ for .+|remove .+)$/.test(command))
     c.state.messages.push({ id: randomUUID(), role: 'user', text, trace: [] })
 
     let answer = ''

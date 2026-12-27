@@ -1,8 +1,23 @@
 import { useEffect, useRef, useState } from 'react'
-import { AudioLines, Mic, PhoneOff, VolumeX } from 'lucide-react'
+import { AudioLines, Languages, Mic, PhoneOff, VolumeX } from 'lucide-react'
 import { HIGH_VALUE_THRESHOLD_PAISE } from '../src/policy-constants.ts'
+import { transliterateDevanagari } from '../src/genie/devanagari.ts'
+import { usesHinglish } from '../src/genie/hinglish.ts'
 import type { ChatState, DishCard, Trace, Turn } from './api.ts'
 import './voice.css'
+
+type VoiceLang = 'en-IN' | 'hi-IN'
+const VOICE_LANG_KEY = 'twiggy.voice.lang'
+function readVoiceLang(): VoiceLang {
+  try { return localStorage.getItem(VOICE_LANG_KEY) === 'hi-IN' ? 'hi-IN' : 'en-IN' }
+  catch { return 'en-IN' }
+}
+function pickVoice(lang: VoiceLang): SpeechSynthesisVoice | undefined {
+  const voices = window.speechSynthesis?.getVoices?.() ?? []
+  const prefix = lang === 'hi-IN' ? 'hi' : 'en'
+  return voices.find(v => v.lang.toLowerCase() === lang.toLowerCase())
+    ?? voices.find(v => v.lang.toLowerCase().startsWith(prefix))
+}
 
 type Recognition = {
   lang: string
@@ -32,22 +47,26 @@ type Props = {
   send: (input: Turn) => Promise<string | undefined>
 }
 
-function approvalPhrase(p: Props['pending']) {
+function approvalPhrase(p: Props['pending'], hindi = false) {
+  if (hindi) {
+    return p?.kind === 'cancel' ? 'haan order cancel karo' : p?.kind === 'second' ? 'haan dobara confirm karo' : 'haan order place karo'
+  }
   return p?.kind === 'cancel' ? 'yes cancel order' : p?.kind === 'second' ? 'yes confirm again' : 'yes place order'
 }
 
 function matchesVoiceApproval(kind: NonNullable<Props['pending']>['kind'], command: string) {
   if (kind === 'cancel') {
-    return /^(?:yes(?: please)? cancel(?: the| my)? order|confirm cancel(?:lation)?(?: of(?: the| my)? order)?|haan order cancel karo)$/.test(command)
+    return /^(?:yes(?: please)? cancel(?: the| my)? order|confirm cancel(?:lation)?(?: of(?: the| my)? order)?|haan(?: ji)? order cancel (?:karo|kar do))$/.test(command)
   }
   if (kind === 'second') {
-    return /^(?:yes(?: please)? confirm again|confirm again|yes confirm(?: a)? second time|haan dobara confirm(?: karo)?|dobara confirm)$/.test(command)
+    return /^(?:yes(?: please)? confirm again|confirm again|yes confirm(?: a)? second time|haan(?: ji)? dobara confirm(?: karo| kar do)?|dobara confirm(?: karo)?)$/.test(command)
   }
-  return /^(?:yes(?: please)? (?:place|confirm)(?: the| my)? order|(?:confirm|place)(?: the| my)? order|haan order (?:place|confirm)?\s*karo)$/.test(command)
+  return /^(?:yes(?: please)? (?:place|confirm)(?: the| my)? order|(?:confirm|place)(?: the| my)? order|haan(?: ji)? order (?:place|confirm)?\s*(?:karo|kar do)|order confirm (?:karo|kar do))$/.test(command)
 }
 
-function speechRupees(paise: number) {
-  return paise % 100 === 0 ? `${paise / 100} rupees` : `${(paise / 100).toFixed(2)} rupees`
+function speechRupees(paise: number, hindi = false) {
+  const unit = hindi ? 'rupaye' : 'rupees'
+  return paise % 100 === 0 ? `${paise / 100} ${unit}` : `${(paise / 100).toFixed(2)} ${unit}`
 }
 
 function extractSkippedNote(response?: string): string | undefined {
@@ -59,24 +78,41 @@ function extractSkippedNote(response?: string): string | undefined {
 }
 
 // Speak the authorized quote (including any skipped-dish note) without reading punctuation.
-function spokenReview(p: NonNullable<Props['pending']>, response?: string) {
+function spokenReview(p: NonNullable<Props['pending']>, response?: string, hindi = false) {
   const skipped = extractSkippedNote(response)
   const cart = p.cart!
-  const cash = (paise: number) => speechRupees(paise)
+  const cash = (paise: number) => speechRupees(paise, hindi)
   const deliveries = cart.deliveries ?? [{
     restaurant_name: cart.restaurant_name, dish_ids: cart.items.map(i => i.dish_id),
     eta_minutes: cart.eta_minutes, total_paise: cart.total_paise,
   }]
   const count = deliveries.length
+  const highValueNote = cart.total_paise > HIGH_VALUE_THRESHOLD_PAISE
+    ? [hindi
+        ? 'Kyunki total 2,000 rupaye se zyada hai, aapse dobara confirm karne ko kaha jayega.'
+        : 'Because the total is above 2,000 rupees, you will be asked to confirm a second time.']
+    : []
+  if (hindi) {
+    const lines = deliveries.map(d => {
+      const items = cart.items.filter(i => d.dish_ids.includes(i.dish_id)).map(i => i.quantity + ' ' + i.name).join(', ')
+      const subtotal = count > 1 ? ' Is delivery ka total ' + cash(d.total_paise) + ' hai.' : ''
+      return d.restaurant_name + ' se ' + items + ', lagbhag ' + d.eta_minutes + ' minute mein.' + subtotal
+    })
+    return [
+      ...(skipped ? [skipped] : []),
+      count > 1 ? 'Aapki ' + count + ' alag deliveries hain.' : 'Aapki ek delivery hai.',
+      ...lines,
+      'Delivery ' + cash(cart.fees_paise) + ' mila kar total ' + cash(cart.total_paise) + ' hai.',
+      ...highValueNote,
+      'Order approve karne ke liye boliye, haan order place karo, ya nahi boliye.',
+    ].join(' ')
+  }
   const lines = deliveries.map(d => {
     const items = cart.items.filter(i => d.dish_ids.includes(i.dish_id)).map(i => i.quantity + ' ' + i.name)
     const names = new Intl.ListFormat('en-IN').format(items)
     const subtotal = count > 1 ? ' That delivery is ' + cash(d.total_paise) + '.' : ''
     return 'From ' + d.restaurant_name + ', ' + names + ', arriving in about ' + d.eta_minutes + ' minutes.' + subtotal
   })
-  const highValueNote = cart.total_paise > HIGH_VALUE_THRESHOLD_PAISE
-    ? ['Because the total is above 2,000 rupees, you will be asked to confirm a second time.']
-    : []
   return [
     ...(skipped ? [skipped] : []),
     count > 1 ? 'You have ' + count + ' separate deliveries.' : 'You have one delivery.',
@@ -161,6 +197,9 @@ export function Voice(props: Props) {
   const [phase, setPhase] = useState<Phase>('idle')
   const [transcript, setTranscript] = useState('')
   const [autoBargeIn, setAutoBargeIn] = useState(false)
+  const [voiceLang, setVoiceLang] = useState<VoiceLang>(readVoiceLang)
+  const voiceLangRef = useRef<VoiceLang>(voiceLang)
+  voiceLangRef.current = voiceLang
   const active = useRef<Recognition | null>(null)
   const generation = useRef(0)
   const noSpeechRetries = useRef(0)
@@ -177,7 +216,16 @@ export function Voice(props: Props) {
   const open = phase !== 'idle'
   const live = open && phase !== 'error'
   const pending = props.pending
-  const phrase = approvalPhrase(pending)
+  const hindiUi = voiceLang === 'hi-IN'
+  const phrase = approvalPhrase(pending, hindiUi)
+
+  function toggleVoiceLang() {
+    const next: VoiceLang = voiceLangRef.current === 'hi-IN' ? 'en-IN' : 'hi-IN'
+    voiceLangRef.current = next
+    setVoiceLang(next)
+    try { localStorage.setItem(VOICE_LANG_KEY, next) } catch { /* ignore */ }
+    if (phaseRef.current === 'listening') listen()
+  }
 
   function clearTtsTimers() {
     window.clearInterval(ttsKeepalive.current)
@@ -273,7 +321,10 @@ export function Voice(props: Props) {
     queueSpeaking.current = true
     const id = generation.current
     const line = new SpeechSynthesisUtterance(cleanSpeech(next))
-    line.lang = 'en-IN'
+    const lang: VoiceLang = voiceLangRef.current === 'hi-IN' || usesHinglish(next) ? 'hi-IN' : 'en-IN'
+    line.lang = lang
+    const voice = pickVoice(lang)
+    if (voice) line.voice = voice
     line.onend = () => {
       if (generation.current !== id) return
       drainQueue(onComplete)
@@ -287,7 +338,7 @@ export function Voice(props: Props) {
     window.speechSynthesis.speak(line)
   }
 
-  function speak(words: string) {
+  function speak(words: string, hindi = false) {
     if (!window.speechSynthesis || !window.SpeechSynthesisUtterance) return stop('Read-aloud is unavailable. Your reply is in the chat.')
     const rec = active.current
     active.current = null
@@ -302,7 +353,10 @@ export function Voice(props: Props) {
     const id = generation.current
     const finish = () => finishSpeaking(id)
     const line = new SpeechSynthesisUtterance(cleanSpeech(words))
-    line.lang = 'en-IN'
+    const lang: VoiceLang = hindi || voiceLangRef.current === 'hi-IN' || usesHinglish(words) ? 'hi-IN' : 'en-IN'
+    line.lang = lang
+    const voice = pickVoice(lang)
+    if (voice) line.voice = voice
     line.onend = finish
     line.onerror = () => {
       if (generation.current !== id) return
@@ -348,10 +402,9 @@ export function Voice(props: Props) {
     silence()
     const id = generation.current
     const review = current.current.pending
-    const needed = approvalPhrase(review)
     const rec = new Recognizer()
     active.current = rec
-    rec.lang = 'en-IN'
+    rec.lang = voiceLangRef.current
     rec.interimResults = true
     rec.continuous = true
     setTranscript('')
@@ -393,15 +446,21 @@ export function Voice(props: Props) {
       active.current = null
       rec.onresult = rec.onend = rec.onerror = null
       rec.abort()
-      const command = words.toLowerCase().replace(/[,.!?]/g, '').trim()
-      if (words.length > 500) return stop('That request was too long. Try a shorter message.')
-      if (/^(?:end call|stop listening|stop voice chat)$/.test(command)) return stop()
-      // Never attach a review ID to arbitrary speech. Ambient "yes" cannot approve.
+      const command = transliterateDevanagari(words).toLowerCase().replace(/[,.!?]/g, '').trim()
+      const hindi = voiceLangRef.current === 'hi-IN' || usesHinglish(words)
+      const needed = approvalPhrase(review, hindi)
+      if (words.length > 500) return stop(hindi ? 'Message bahut lamba tha. Chhota boliye.' : 'That request was too long. Try a shorter message.')
+      if (/^(?:end call|stop listening|stop voice chat|call band karo|band karo|voice band karo|sunna band karo|ruko)$/.test(command)) return stop()
+      // Never attach a review ID to arbitrary speech. Ambient "yes"/"haan" cannot approve.
       const samePending = Boolean(review && current.current.pending?.id === review.id)
       const confirm = samePending && review ? matchesVoiceApproval(review.kind, command) : false
-      const decline = samePending && /^(?:no|decline|nahi|nahin)$/.test(command)
+      const decline = samePending && /^(?:no|decline|nahi|nahin|mat karo|rehne do|chhodo)$/.test(command)
       if (samePending && !confirm && /^(?:yes|haan|confirm|go ahead|proceed|place the order)\b/.test(command) && !/\b(?:but|lekin|par)\b/.test(command)) {
-        speak((review?.kind === 'place' ? 'Please say confirm order or yes place order' : 'Please say ' + needed) + ' to approve this review, or say no.')
+        if (hindi) {
+          speak('Order approve karne ke liye boliye, ' + needed + ', ya nahi boliye.', true)
+        } else {
+          speak((review?.kind === 'place' ? 'Please say confirm order or yes place order' : 'Please say ' + needed) + ' to approve this review, or say no.')
+        }
         return
       }
       spokenCursor.current = 0
@@ -417,12 +476,13 @@ export function Voice(props: Props) {
       window.setTimeout(() => {
         if (generation.current !== id) return
         const p = current.current.pending
-        const cue = approvalPhrase(p)
+        const useHindi = voiceLangRef.current === 'hi-IN' || usesHinglish(words) || usesHinglish(response)
+        const cue = approvalPhrase(p, useHindi)
         if (p?.kind === 'place' && p.cart && p.id !== review?.id) {
-          speak(spokenReview(p, response))
+          speak(spokenReview(p, response, useHindi), useHindi)
         } else if (spokenCursor.current > 0) {
           const tail = response.slice(spokenCursor.current).trim()
-          const extra = tail + (p ? (tail ? ' ' : '') + 'For voice approval say ' + cue + '.' : '')
+          const extra = tail + (p ? (tail ? ' ' : '') + (useHindi ? 'Approve karne ke liye boliye ' + cue + '.' : 'For voice approval say ' + cue + '.') : '')
           if (queueSpeaking.current) {
             if (extra) spokenQueue.current.push(extra)
             setPhase('speaking')
@@ -436,12 +496,12 @@ export function Voice(props: Props) {
             }
             poll()
           } else if (extra) {
-            speak(extra)
+            speak(extra, useHindi)
           } else {
             listen()
           }
         } else {
-          speak(response + (p ? ' For voice approval say ' + cue + '.' : ''))
+          speak(response + (p ? (useHindi ? ' Approve karne ke liye boliye ' + cue + '.' : ' For voice approval say ' + cue + '.') : ''), useHindi)
         }
       }, 120)
     }
@@ -453,6 +513,15 @@ export function Voice(props: Props) {
       <div className="voice-heading">
         <strong><span />{phase === 'error' ? 'Voice paused' : phase === 'speaking' ? 'Genie is speaking' : phase === 'thinking' ? 'Checking your request…' : 'Listening'}</strong>
         <div className="voice-actions">
+          <button
+            type="button"
+            className={'voice-chip' + (hindiUi ? ' active' : '')}
+            aria-pressed={hindiUi}
+            title="Switch voice recognition between English/Hinglish and Hindi"
+            onClick={toggleVoiceLang}
+          >
+            <Languages size={13} /> {hindiUi ? 'हिन्दी' : 'EN / Hinglish'}
+          </button>
           <button
             type="button"
             className={'voice-chip' + (autoBargeIn ? ' active' : '')}
@@ -547,7 +616,11 @@ export function Voice(props: Props) {
           <button type="button" className="voice-chip" onClick={() => quickSend('review cart')}>Review cart</button>
         </div>
       )}
-      {live && <small>{pending ? (pending.kind === 'place' ? 'To approve, say “confirm order” or “yes place order”.' : 'To approve, say “' + phrase + '”.') : 'Voice chat sends final speech automatically.'} Say “end call” to stop.</small>}
+      {live && <small>{pending
+        ? (hindiUi
+            ? 'Approve karne ke liye boliye “' + phrase + '” ya “nahi”.'
+            : pending.kind === 'place' ? 'To approve, say “confirm order” or “yes place order”.' : 'To approve, say “' + phrase + '”.')
+        : (hindiUi ? 'Hindi/Hinglish voice automatically bhejta hai.' : 'Voice chat sends final speech automatically.')} {hindiUi ? 'Band karne ke liye “call band karo” boliye.' : 'Say “end call” to stop.'}</small>}
     </section>}
     {Recognizer ? <button type="button" className="icon call-voice" disabled={props.busy || props.hasDraft}
       aria-label={live ? 'End voice chat' : 'Start voice chat'} aria-pressed={live}
