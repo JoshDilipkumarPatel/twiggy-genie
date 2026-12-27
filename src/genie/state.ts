@@ -2,7 +2,7 @@ import { createCipheriv, createDecipheriv, hkdfSync, randomBytes } from 'node:cr
 import { pool } from '../db.ts'
 import { Fault } from '../errors.ts'
 import type { Cart, Order, ToolName } from '../commerce/schemas.ts'
-import type { Request } from './planner.ts'
+import type { Request } from './parser.ts'
 
 export const SUGGESTION_TTL_MS = 10 * 60 * 1000
 
@@ -71,6 +71,7 @@ type Message = {
 export type Pending = {
   id: string
   kind: 'place' | 'second' | 'cancel'
+  payment_method?: 'cod' | 'upi_on_delivery' | 'simulated_wallet'
   cart: Cart | null
   order: Order | null
   expires_at: string
@@ -131,8 +132,18 @@ export type Conversation = {
   stale: boolean
 }
 
-// The browser gets only pending.id. The MCP confirmation is never logged or
-// returned. A different session can read its own history but cannot approve.
+// The browser gets only pending.id. The MCP confirmation is never logged or returned.
+// When GENIE_STATE_KEY (>=32 chars) is configured, encrypt with a versioned server KEK
+// so session rotations/mobile tabs never silently wipe pending reviews. Legacy blobs
+// sealed with the raw session token remain readable during transition.
+const KEK_PREFIX = Buffer.from('TKV1')
+
+function serverKey(userId: string) {
+  const configured = process.env.GENIE_STATE_KEY?.trim()
+  if (!configured || configured.length < 32) return null
+  return Buffer.from(hkdfSync('sha256', configured, userId, 'twiggy/genie/pending/v2', 32))
+}
+
 function key(userId: string, session: string) {
   return Buffer.from(hkdfSync('sha256', session, userId, 'twiggy/genie/pending/v1', 32))
 }
@@ -146,7 +157,8 @@ function seal(userId: string, session: string, chat: Conversation) {
     : undefined
   if (!chat.state.pending && !suggestions && !chat.recovery && !chat.remaining) return null
   const iv = randomBytes(12)
-  const cipher = createCipheriv('aes-256-gcm', key(userId, session), iv)
+  const kek = serverKey(userId)
+  const cipher = createCipheriv('aes-256-gcm', kek ?? key(userId, session), iv)
   const body = JSON.stringify({
     pending: chat.state.pending,
     confirmation: chat.confirmation,
@@ -155,15 +167,16 @@ function seal(userId: string, session: string, chat: Conversation) {
     remaining: chat.remaining,
     policy: chat.policy,
   })
-  return Buffer.concat([iv, cipher.update(body, 'utf8'), cipher.final(), cipher.getAuthTag()])
+  const sealed = Buffer.concat([iv, cipher.update(body, 'utf8'), cipher.final(), cipher.getAuthTag()])
+  return kek ? Buffer.concat([KEK_PREFIX, sealed]) : sealed
 }
 
 function unseal(userId: string, session: string, bytes: Buffer | null) {
   if (!bytes) return null
-  try {
-    const cipher = createDecipheriv('aes-256-gcm', key(userId, session), bytes.subarray(0, 12))
-    cipher.setAuthTag(bytes.subarray(-16))
-    const plain = Buffer.concat([cipher.update(bytes.subarray(12, -16)), cipher.final()])
+  const decryptWith = (k: Buffer, payload: Buffer) => {
+    const cipher = createDecipheriv('aes-256-gcm', k, payload.subarray(0, 12))
+    cipher.setAuthTag(payload.subarray(-16))
+    const plain = Buffer.concat([cipher.update(payload.subarray(12, -16)), cipher.final()])
     return JSON.parse(plain.toString('utf8')) as {
       pending: Pending | null
       confirmation?: string
@@ -172,7 +185,21 @@ function unseal(userId: string, session: string, bytes: Buffer | null) {
       remaining?: Conversation['remaining']
       policy: number
     }
-  } catch {
+  }
+  const hasPrefix = bytes.length > 32 && bytes.subarray(0, 4).equals(KEK_PREFIX)
+  try {
+    if (hasPrefix) {
+      const kek = serverKey(userId)
+      if (!kek) throw Error('Missing GENIE_STATE_KEY for versioned blob')
+      return decryptWith(kek, bytes.subarray(4))
+    }
+    return decryptWith(key(userId, session), bytes)
+  } catch (err) {
+    console.warn(JSON.stringify({
+      event: 'genie_state_decrypt_failed',
+      versioned: hasPrefix,
+      error_name: (err as { name?: string })?.name ?? 'Error',
+    }))
     return null
   }
 }
@@ -253,10 +280,6 @@ export async function save(userId: string, session: string, chat: Conversation) 
       last_order = excluded.last_order,
       updated_at = now()`,
   [userId, JSON.stringify(state.messages), seal(userId, session, chat), state.order])
-}
-
-export async function remember(userId: string, value: boolean) {
-  await pool.query('UPDATE profiles SET remember = $2 WHERE user_id = $1', [userId, value])
 }
 
 // Only structured IDs from delivered history. The live MCP menu must still

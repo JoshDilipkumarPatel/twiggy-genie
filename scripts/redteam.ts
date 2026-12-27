@@ -9,7 +9,7 @@ import { CallToolResultSchema } from '@modelcontextprotocol/sdk/types.js'
 process.env.NODE_ENV = 'test'
 process.env.TWIGGY_DATASET = 'official'
 process.env.GENIE_PROVIDER = 'offline'
-process.env.PORT = '4338'
+process.env.PORT = '4339'
 
 const setup = spawnSync(process.execPath, ['src/setup.ts', '--test'], {
   env: process.env,
@@ -24,7 +24,7 @@ const { register, issue } = await import('../src/accounts.ts')
 const { loadOfficial, officialCities } = await import('../src/data/official.ts')
 const { runTurn } = await import('../src/genie/flow.ts')
 
-const origin = 'http://127.0.0.1:4338'
+const origin = 'http://127.0.0.1:4339'
 const mcpUrl = new URL('/mcp', origin)
 const official = loadOfficial()
 const server = await startServer()

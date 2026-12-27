@@ -19,7 +19,7 @@ const shown=(s:string)=>page!.locator('.meals').getByText(s,{exact:false}).first
 const shot=(name:string)=>page!.screenshot({path:'test-results/meal-'+name+'.png'})
 try{
   server=await startServer()
-  browser=await chromium.launch({channel:'chrome'})
+  browser=await chromium.launch(process.env.PLAYWRIGHT_CHANNEL==='bundled'?{}:{channel:process.env.PLAYWRIGHT_CHANNEL??'chrome'})
   page=await browser.newPage({viewport:{width:1420,height:960}})
   page.on('pageerror',e=>failures.push(e.message))
   page.on('response',r=>{if(r.status()>=400)console.log(r.status(),new URL(r.url()).pathname)})
@@ -86,7 +86,8 @@ try{
   }
   await click('Order help')
   await page.locator('.meals details summary').first().click()
-  await page.locator('.meals input[type=file]').first().setInputFiles('test-results/meal-mobile.png')
+  const samplePng = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==', 'base64')
+  await page.locator('.meals input[type=file]').first().setInputFiles({ name: 'delivery.png', mimeType: 'image/png', buffer: samplePng })
   await shown('Photo attached to this delivery')
   await page.reload()
   await click('Order help')

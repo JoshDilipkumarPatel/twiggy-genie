@@ -5,7 +5,7 @@ import type { z } from 'zod'
 import { issue, revoke } from './accounts.ts'
 import { outputs, type ToolName } from './commerce/index.ts'
 import { Fault } from './errors.ts'
-import { localOrigin } from './web-auth.ts'
+import { localOrigin } from './app.ts'
 
 export type CallTool = <T extends ToolName>(name:T,args:unknown) => Promise<z.infer<typeof outputs[T]>>
 

@@ -1,21 +1,18 @@
+import { hooks } from '../hooks.ts'
+import { opaqueToken } from '../shared/tokens.ts'
 import { randomBytes } from 'node:crypto'
-import { Router } from 'express'
 import type { PoolClient } from 'pg'
 import { z } from 'zod'
-import { authenticate, onSessionRevoked } from '../accounts.ts'
 import { pool, tx } from '../db.ts'
 import { Fault } from '../errors.ts'
-import { adjustSseCount } from '../metrics.ts'
-import { publishRealtime, subscribeRealtime } from '../realtime.ts'
 import { digest, editCart, effectiveLimits, expectVersion, lockCart, quote, quoteReadOnly, readContext, requireEligible } from './cart.ts'
 import { discover, type Profile } from './catalog.ts'
 import { outputs } from './schemas.ts'
 import { DELIVERY_FEE_PAISE } from '../policy-constants.ts'
-import { limit } from '../web-auth.ts'
 
 const version = z.int().nonnegative()
-const invite = z.strictObject({ token: z.string().regex(/^[\w-]{43}$/) })
-const addition = invite.extend({ dish_id: z.string().min(1).max(100), cart_version: version })
+const invite = z.strictObject({ token: opaqueToken })
+const addition = invite.extend({ dish_id: z.string().min(1).max(100), cart_version: version, allow_split: z.boolean().optional() })
 const inactive = () => new Fault('GROUP_INACTIVE', 410)
 
 export type GroupChangeNotice = {
@@ -25,14 +22,12 @@ export type GroupChangeNotice = {
   cart_version?: number
 }
 
-const groupConnections = new Map<string, number>()
-
 export function notifyGroupChange(ownerId: string, notice: GroupChangeNotice = {}) {
-  publishRealtime({ kind: 'group', userId: ownerId, notice })
+  hooks.publish({ kind: 'group', userId: ownerId, notice })
 }
 
 export function onGroupChange(ownerId: string, listener: (notice: GroupChangeNotice) => void) {
-  return subscribeRealtime('group', ownerId, payload => listener(payload as GroupChangeNotice))
+  return hooks.subscribe('group', ownerId, payload => listener(payload as GroupChangeNotice))
 }
 
 async function resolveContributorLabel(db: PoolClient, ownerId: string, guestId: string): Promise<string> {
@@ -81,7 +76,12 @@ export type GroupSummary = {
 export async function buildGroupSummary(ownerId: string): Promise<GroupSummary> {
   const [{ rows: [link] }, ctx, { rows: contribs }] = await Promise.all([
     pool.query<{ expires_at: Date }>(
-      'SELECT expires_at FROM group_links WHERE owner_id = $1 AND expires_at > clock_timestamp()',
+      `SELECT gl.expires_at
+         FROM group_links gl
+         JOIN profiles p ON p.user_id = gl.owner_id
+        WHERE gl.owner_id = $1
+          AND gl.expires_at > clock_timestamp()
+          AND gl.policy_version = p.policy_version`,
       [ownerId]
     ),
     readContext(ownerId),
@@ -169,106 +169,24 @@ export async function buildGroupSummary(ownerId: string): Promise<GroupSummary> 
   }
 }
 
-export function groups() {
-  const router = Router()
-  router.use(limit(90))
-  router.get('/status', async (_req, res) => {
+export async function groupStatus(userId:string) {
     const { rows: [row] } = await pool.query<{ expires_at: Date }>(
-      'SELECT expires_at FROM group_links WHERE owner_id = $1 AND expires_at > clock_timestamp()',
-      [res.locals.userId]
+      `SELECT gl.expires_at
+         FROM group_links gl
+         JOIN profiles p ON p.user_id = gl.owner_id
+        WHERE gl.owner_id = $1
+          AND gl.expires_at > clock_timestamp()
+          AND gl.policy_version = p.policy_version`,
+      [userId]
     )
-    res.json({ active: Boolean(row), expires_at: row ? row.expires_at.toISOString() : null })
-  })
-  router.get('/summary', async (_req, res) => {
-    res.json(await buildGroupSummary(res.locals.userId))
-  })
-  router.get('/events', async (_req, res) => {
-    const { userId, session } = res.locals as { userId: string; session: string }
-    const count = groupConnections.get(userId) ?? 0
-    if (count >= 3) throw new Fault('STREAM_LIMIT', 429)
-    groupConnections.set(userId, count + 1)
-    adjustSseCount('group', 1)
+    return { active: Boolean(row), expires_at: row?.expires_at.toISOString() ?? null }
+}
 
-    res.set({
-      'Content-Type': 'text/event-stream; charset=utf-8',
-      Connection: 'keep-alive',
-      'X-Accel-Buffering': 'no',
-    })
-    res.flushHeaders()
-
-    let closed = false
-    let busy = false
-    let pendingPush = false
-    let pendingNotice: GroupChangeNotice | undefined
-
-    const closeStream = () => {
-      if (closed) return
-      closed = true
-      if (!res.destroyed && !res.writableEnded) res.end()
-    }
-
-    async function push(heartbeatOnly = false, notice?: GroupChangeNotice) {
-      if (closed) return
-      if (busy) {
-        if (!heartbeatOnly) {
-          pendingPush = true
-          pendingNotice = notice
-        }
-        return
-      }
-      busy = true
-      try {
-        await authenticate(session, ['web'])
-        if (closed) return
-        if (heartbeatOnly) {
-          res.write('event: heartbeat\ndata: {}\n\n')
-        } else {
-          const summary = await buildGroupSummary(userId)
-          if (closed) return
-          res.write(`event: group\ndata: ${JSON.stringify({ summary, notice: notice ?? null })}\n\n`)
-        }
-        if (res.writableLength > 262_144) closeStream()
-      } catch {
-        closeStream()
-      } finally {
-        busy = false
-        if (pendingPush && !closed) {
-          const nextNotice = pendingNotice
-          pendingPush = false
-          pendingNotice = undefined
-          void push(false, nextNotice)
-        }
-      }
-    }
-
-    const unsubscribeGroup = onGroupChange(userId, notice => {
-      void push(false, notice)
-    })
-    const unsubscribeRevoke = onSessionRevoked(session, () => {
-      closeStream()
-    })
-    const heartbeat = setInterval(() => {
-      void push(true)
-    }, 15_000)
-
-    res.once('close', () => {
-      closed = true
-      clearInterval(heartbeat)
-      unsubscribeGroup()
-      unsubscribeRevoke()
-      const current = (groupConnections.get(userId) ?? 1) - 1
-      if (current <= 0) groupConnections.delete(userId)
-      else groupConnections.set(userId, current)
-      adjustSseCount('group', -1)
-    })
-
-    await push(false)
-  })
-  router.post('/create', async (req, res) => {
-    const { cart_version } = z.strictObject({ cart_version: version }).parse(req.body)
+export async function createGroup(userId:string, body:unknown) {
+    const { cart_version } = z.strictObject({ cart_version: version }).parse(body)
     const token = randomBytes(32).toString('base64url')
     await tx(async db => {
-      const ctx = await lockCart(db, res.locals.userId)
+      const ctx = await lockCart(db, userId)
       expectVersion(ctx.state, cart_version)
       const cart = await quote(ctx)
       requireEligible(cart)
@@ -280,18 +198,18 @@ export function groups() {
         [ctx.profile.user_id, digest(token), cart.restaurant_id, ctx.profile.policy_version]
       )
     })
-    notifyGroupChange(res.locals.userId)
-    res.json({ token })
-  })
-  router.post('/close', async (_req, res) => {
-    await pool.query('DELETE FROM group_links WHERE owner_id=$1', [res.locals.userId])
-    notifyGroupChange(res.locals.userId)
-    res.sendStatus(204)
-  })
-  router.post(['/view', '/add'], async (req, res) => {
-    const input = req.path === '/add' ? addition.parse(req.body) : invite.parse(req.body)
+    notifyGroupChange(userId)
+    return { token }
+}
+
+export async function closeGroup(userId:string) {
+    await pool.query('DELETE FROM group_links WHERE owner_id=$1', [userId])
+    notifyGroupChange(userId)
+}
+
+export async function sharedCart(guest:string, body:unknown, adding:boolean) {
+    const input = adding ? addition.parse(body) : invite.parse(body)
     const hash = digest(input.token)
-    const guest = res.locals.userId
     let notice: GroupChangeNotice | undefined
     let ownerId = ''
     const shared = await tx(async db => {
@@ -339,11 +257,16 @@ export function groups() {
       const isAdd = 'dish_id' in input
       const cart = isAdd
         ? await editCart(ctx, {
-            allow_split: true,
+            allow_split: 'allow_split' in input && input.allow_split === true,
             operation: 'add',
             dish_id: input.dish_id as string,
             quantity: 1,
             expected_cart_version: (input as z.infer<typeof addition>).cart_version,
+          }).catch(error => {
+            if (error instanceof Fault && ['ALLERGEN_CONFLICT','ALLERGEN_UNKNOWN','DIET_CONFLICT','BUDGET_EXCEEDED','ETA_EXCEEDED','RESTAURANT_CONFLICT'].includes(error.code)) {
+              throw new Fault('GROUP_LIMITS', 409)
+            }
+            throw error
           })
         : await quote(ctx)
       if (!cart.restaurant_id) throw inactive()
@@ -399,7 +322,5 @@ export function groups() {
       }
     })
     if (notice && ownerId) notifyGroupChange(ownerId, notice)
-    res.json(shared)
-  })
-  return router
+    return shared
 }

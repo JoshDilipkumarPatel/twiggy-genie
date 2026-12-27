@@ -14,6 +14,10 @@ test('readiness rejects a populated catalog with missing migrations or incomplet
     await client.query("CREATE TEMP TABLE migrations AS SELECT * FROM public.migrations WHERE name<'013'")
     assert.equal(await databaseReady(client),false)
     await client.query('DROP TABLE pg_temp.migrations')
+    await client.query('SAVEPOINT quota_probe')
+    await client.query('CREATE TEMP TABLE hosted_quota (bucket text)')
+    assert.equal(await databaseReady(client),false)
+    await client.query('ROLLBACK TO SAVEPOINT quota_probe')
     await client.query('CREATE TEMP TABLE delivery_photos (order_id uuid)')
     assert.equal(await databaseReady(client),false)
   }finally{

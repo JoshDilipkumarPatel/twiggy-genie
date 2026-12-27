@@ -1,9 +1,11 @@
+import { runtime } from '../config.ts'
 import { z } from 'zod'
 import { setTimeout as wait } from 'node:timers/promises'
 import { Fault } from '../errors.ts'
 import { recordLlmUsage } from '../metrics.ts'
-import { boundedJson, type Emit } from './planner.ts'
-import { consumeHostedQuota } from './quota.ts'
+import { boundedJson } from '../http-utils.ts'
+import { type Emit } from './parser.ts'
+import { consumeHostedQuotaForUser, currentQuotaUser } from './quota.ts'
 import type { Action } from './local-tools.ts'
 
 export const NVIDIA_MODEL = 'nvidia/nemotron-3.5-lightning-30b-a3b'
@@ -108,24 +110,30 @@ let lastEvalCall=0
 async function requestInference(body:string,key:string,emit:Emit) {
   // Only retry the stateless model request, never a cart edit or checkout.
   // Pace the benchmark separately from interactive requests.
+  const evalPacing = runtime.paceInference
+  const maxRetries = evalPacing ? 2 : 1
+  const timeoutMs = evalPacing ? 15000 : 8000
+  const maxDelayMs = evalPacing ? 10000 : 2000
   for(let attempt=0; ; attempt++){
-    if(process.env.NODE_ENV==='test' && process.env.TWIGGY_PACE_NVIDIA==='1'){
+    if(evalPacing){
       const delay=lastEvalCall+1800-Date.now()
       if(delay>0) await wait(delay)
       lastEvalCall=Date.now()
     }
-    consumeHostedQuota()
+    await consumeHostedQuotaForUser('chat')
     const response=await fetch(endpoint,{
-      method:'POST',redirect:'error',signal:AbortSignal.timeout(15000),
+      method:'POST',redirect:'error',signal:AbortSignal.timeout(timeoutMs),
       headers:{'Content-Type':'application/json', Authorization:'Bearer '+key},body,
     })
-    if(response.status!==429 || attempt>=2)return response
+    const retryable = response.status === 429 || response.status === 502 || response.status === 503 || response.status === 504
+    if(!retryable || attempt>=maxRetries)return response
     const after=response.headers.get('retry-after')
-    const delay=after===null?2000*(attempt+1):/^\d+$/.test(after)?Number(after)*1000:Date.parse(after)-Date.now()
-    if(!Number.isFinite(delay)||delay>10000)return response
+    const rawDelay=after===null?1000*(attempt+1):/^\d+$/.test(after)?Number(after)*1000:Date.parse(after)-Date.now()
+    if(!Number.isFinite(rawDelay)||rawDelay>maxDelayMs)return response
     await response.body?.cancel()
-    emit({type:'model_retry',status:429})
-    await wait(Math.max(delay,250))
+    emit({type:'model_retry',status:response.status})
+    const jitter = evalPacing ? 0 : Math.floor(Math.random()*200)
+    await wait(Math.max(rawDelay,250)+jitter)
   }
 }
 
@@ -159,7 +167,7 @@ async function invoke(prompt:string, tools:unknown[], emit:Emit, system:string, 
   } finally {
     const provider=hybridEnabled()?'nvidia-hybrid':'nvidia'
     const count=succeeded?1:0
-    recordLlmUsage(provider,NVIDIA_MODEL,count,usage?.prompt_tokens??null,usage?.completion_tokens??null,0,performance.now()-started)
+    recordLlmUsage(provider,NVIDIA_MODEL,count,usage?.prompt_tokens??null,usage?.completion_tokens??null,0,performance.now()-started,currentQuotaUser())
     emit({type:'usage',status,provider,model:NVIDIA_MODEL,llm_calls:count,
       input_tokens:usage?.prompt_tokens ?? null,output_tokens:usage?.completion_tokens ?? null,
       cached_tokens:0,cost_usd:null,ms:Math.round(performance.now()-started)})

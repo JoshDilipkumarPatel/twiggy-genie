@@ -1,10 +1,8 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { ArrowLeft, Clock3, Flame, MessageCircle, Minus, Plus, Search, ShieldCheck, Star } from 'lucide-react'
-import { ALLERGEN_LABELS } from '../src/policy-constants.ts'
 import { diets } from './account.tsx'
-import { amount, api, explain, label, rupees, type BrowseResult, type Cart, type DishCard, type Profile, type RestaurantMenu } from './api.ts'
+import { allergenName, amount, api, explain, RequestError, rupees, type BrowseResult, type Cart, type DishCard, type Profile, type RestaurantMenu } from './api.ts'
 
-const allergenName = (code: string) => ALLERGEN_LABELS[code] ?? label(code)
 const CUISINES = ['All', 'South Indian', 'North Indian', 'Biryani', 'Chinese', 'Seafood', 'Street Food', 'Healthy', 'Desserts']
 const SPICES = [
   { value: '', label: 'Any spice' },
@@ -51,40 +49,44 @@ export function Browse({
   const [loadingMore, setLoadingMore] = useState(false)
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState('')
+  const menuSeq = useRef(0)
 
   useEffect(() => {
     setQuery(initialQuery)
   }, [initialQuery, querySeq])
 
   useEffect(() => {
+    const seq = ++menuSeq.current
     if (!selectedRestaurant) {
       setMenu(null)
+      setLoadingMore(false)
       return
     }
     let active = true
     setLoadingMenu(true)
+    setLoadingMore(false)
     setError('')
     const params = new URLSearchParams({ limit: '25' })
     if (spice) params.set('spice', spice)
     if (maxEta) params.set('max_eta_minutes', maxEta)
     void api<RestaurantMenu>(`restaurants/${encodeURIComponent(selectedRestaurant.id)}/menu?${params.toString()}`)
       .then(result => {
-        if (active) setMenu(result)
+        if (active && seq === menuSeq.current) setMenu(result)
       })
       .catch(err => {
-        if (!active) return
-        const msg = explain(err)
-        if (msg.toLowerCase().includes('session has expired')) onUnauthorized()
-        else setError(msg)
+        if (!active || seq !== menuSeq.current) return
+        if (err instanceof RequestError && err.code === 'UNAUTHORIZED') onUnauthorized()
+        else setError(explain(err))
       })
       .finally(() => {
-        if (active) setLoadingMenu(false)
+        if (active && seq === menuSeq.current) setLoadingMenu(false)
       })
-    return () => { active = false }
+    return () => { active = false; menuSeq.current++ }
   }, [selectedRestaurant?.id, spice, maxEta, profile.city, profile.latitude, profile.longitude, profile.diet, profile.budget, profile.allergens.join(','), cart.max_total, cart.max_eta_minutes, cart.active_diet, (cart.active_allergens ?? []).join(',')])
 
   async function loadMoreMenu() {
     if (!selectedRestaurant || menu?.next_cursor == null || loadingMore) return
+    const seq = menuSeq.current
     setLoadingMore(true)
     setError('')
     try {
@@ -92,21 +94,22 @@ export function Browse({
       if (spice) params.set('spice', spice)
       if (maxEta) params.set('max_eta_minutes', maxEta)
       const next = await api<RestaurantMenu>(`restaurants/${encodeURIComponent(selectedRestaurant.id)}/menu?${params.toString()}`)
+      if (seq !== menuSeq.current) return
       setMenu(prev => prev ? { ...next, dishes: [...prev.dishes, ...next.dishes] } : next)
     } catch (err) {
-      const msg = explain(err)
-      if (msg.toLowerCase().includes('session has expired')) onUnauthorized()
-      else setError(msg)
+      if (seq !== menuSeq.current) return
+      if (err instanceof RequestError && err.code === 'UNAUTHORIZED') onUnauthorized()
+      else setError(explain(err))
     } finally {
-      setLoadingMore(false)
+      if (seq === menuSeq.current) setLoadingMore(false)
     }
   }
 
   useEffect(() => {
     if (selectedRestaurant) return
     let active = true
+    setLoading(true)
     const timer = window.setTimeout(async () => {
-      setLoading(true)
       setError('')
       try {
         const params = new URLSearchParams({ limit: '25', sort_by: sortBy })
@@ -118,9 +121,8 @@ export function Browse({
         if (active) setData(result)
       } catch (err) {
         if (!active) return
-        const msg = explain(err)
-        if (msg.toLowerCase().includes('session has expired')) onUnauthorized()
-        else setError(msg)
+        if (err instanceof RequestError && err.code === 'UNAUTHORIZED') onUnauthorized()
+        else setError(explain(err))
       } finally {
         if (active) setLoading(false)
       }
@@ -144,7 +146,7 @@ export function Browse({
             <button type="button" className="link back-kitchens" onClick={() => onSelectRestaurant?.(null)}>
               <ArrowLeft size={15} /> All kitchens
             </button>
-            <h1>{heading}</h1>
+            <h2>{heading}</h2>
             <small>
               <ShieldCheck size={14} className="inline-icon" /> Filtered for {diets[activeDiet] ?? activeDiet}
               {activeAllergens.length ? ` · avoids ${activeAllergens.map(allergenName).join(', ')}` : ''}
@@ -244,7 +246,7 @@ export function Browse({
     <main className="browse-view" aria-label="Browse restaurants">
       <div className="spread browse-head">
         <div>
-          <h1>Browse open kitchens</h1>
+          <h2>Browse open kitchens</h2>
           <small>
             <ShieldCheck size={14} className="inline-icon" /> Filtered for {diets[activeDiet] ?? activeDiet}
             {activeAllergens.length ? ` · avoids ${activeAllergens.map(allergenName).join(', ')}` : ''}
@@ -255,9 +257,10 @@ export function Browse({
 
       <div className="browse-controls">
         <label className="browse-search">
-          <Search size={16} />
+          <Search size={16} aria-hidden="true" />
           <input
             type="search"
+            aria-label="Search dish or restaurant"
             value={query}
             placeholder="Search dish or restaurant…"
             maxLength={80}
@@ -280,13 +283,12 @@ export function Browse({
         </select>
       </div>
 
-      <div className="cuisine-chips" role="tablist" aria-label="Cuisine filter">
+      <div className="cuisine-chips" role="group" aria-label="Cuisine filter">
         {CUISINES.map(c => (
           <button
             key={c}
             type="button"
-            role="tab"
-            aria-selected={cuisine === c}
+            aria-pressed={cuisine === c}
             className={'cuisine-chip' + (cuisine === c ? ' active' : '')}
             onClick={() => setCuisine(c)}
           >
@@ -312,6 +314,11 @@ export function Browse({
       {data?.correction && !loading && <p className="meal-tip" role="status">
         Showing matches for <strong>{data.correction}</strong>. Choose a dish to add it.
       </p>}
+      {data?.restaurant_correction && !data.correction && !loading && (
+        <p className="meal-tip" role="status">
+          Did you mean restaurant <strong>{data.restaurant_correction}</strong>?
+        </p>
+      )}
       {data && !data.restaurants.length && (
         <div className="browse-empty">
           <strong>No open dishes match those filters.</strong>

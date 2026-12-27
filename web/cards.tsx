@@ -1,8 +1,5 @@
 import { Clock3, Flame, Minus, Plus, ShieldCheck, Star, Store } from 'lucide-react'
-import { ALLERGEN_LABELS } from '../src/policy-constants.ts'
-import { amount, label, type Cart, type DishCard } from './api.ts'
-
-const allergenName = (code: string) => ALLERGEN_LABELS[code] ?? label(code)
+import { allergenName, amount, type Cart, type DishCard } from './api.ts'
 
 function spiceFlames(level: DishCard['spice_level'], score?: number | null) {
   if (typeof score === 'number' && score >= 0) {

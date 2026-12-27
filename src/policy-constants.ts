@@ -21,3 +21,8 @@ export type CanonicalAllergen = (typeof CANONICAL_ALLERGENS)[number]['code']
 export const ALLERGEN_LABELS: Record<string, string> = Object.fromEntries(
   CANONICAL_ALLERGENS.map(item => [item.code, item.label])
 )
+
+export const DIET_RANK = { jain: 0, veg: 1, eggetarian: 2, nonveg: 3 } as const
+export const SIMULATOR_STAGE_SECONDS_PER_ETA_MINUTE = 1
+export const DELIVERY_STAGES = ['PLACED','ACCEPTED','PREPARING','OUT_FOR_DELIVERY','DELIVERED']
+export const DELIVERY_SECONDS_PER_ETA_MINUTE = (DELIVERY_STAGES.length - 1) * SIMULATOR_STAGE_SECONDS_PER_ETA_MINUTE

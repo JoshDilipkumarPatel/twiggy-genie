@@ -1,9 +1,10 @@
 import type { PoolClient } from 'pg'
-import { correctedDish } from '../dish-search.ts'
-import { city } from '../accounts.ts'
+import { correctedDish, correctedRestaurant } from '../dish-search.ts'
+import { transliterateDevanagari } from '../shared/devanagari.ts'
+import { city } from '../shared/city.ts'
 import type { Restaurant } from '../data/schema.ts'
 import { Fault } from '../errors.ts'
-import { DELIVERY_FEE_PAISE, normalizeAllergens, paise } from '../policy.ts'
+import { DELIVERY_FEE_PAISE, dishImpliesFishAllergen, normalizeAllergens, paise } from '../policy.ts'
 import type { Diagnosis, Dish, Filters } from './schemas.ts'
 
 type Diet = 'jain' | 'veg' | 'eggetarian' | 'nonveg'
@@ -34,7 +35,7 @@ type Row = Omit<Dish, 'eta_minutes' | 'price_inr' | 'total_paise' | 'total_inr'>
   }
 
 export const deliveryFee = DELIVERY_FEE_PAISE // Synthetic flat delivery fee in paise
-const rank = { jain: 0, veg: 1, eggetarian: 2, nonveg: 3 }
+import { DIET_RANK as rank } from '../policy-constants.ts'
 
 function lower(a?: number | null, b?: number | null) {
   if (a == null || b == null) return a ?? b ?? null
@@ -152,10 +153,13 @@ export function inspect(profile: Profile, limits: Limits, row: Row) {
   const actual = row.jain_friendly && row.diet === 'veg' ? rank.jain : rank[row.diet]
   if (!(actual <= required)) issues.push('DIET_CONFLICT')
   const forbidden = new Set([...profile.allergens, ...limits.exclude_allergens])
-  // Official catalog tags wheat-based dishes solely as 'gluten'.
+  // Official catalog tags wheat-based dishes solely as 'gluten' and omits 'fish' tags on Fish Fry rows.
   if (forbidden.has('wheat')) forbidden.add('gluten')
+  if (forbidden.has('gluten')) forbidden.add('wheat')
   if (forbidden.size && !row.allergens) issues.push('ALLERGEN_UNKNOWN')
-  if (row.allergens?.some(code => forbidden.has(code))) issues.push('ALLERGEN_CONFLICT')
+  if (row.allergens?.some(code => forbidden.has(code)) || (forbidden.has('fish') && dishImpliesFishAllergen(row.name))) {
+    issues.push('ALLERGEN_CONFLICT')
+  }
   if (limits.max_eta_minutes && eta > limits.max_eta_minutes) issues.push('ETA_EXCEEDED')
   if (total > budget(profile, limits)) issues.push('BUDGET_EXCEEDED')
   return { dish, distance, issues }
@@ -193,7 +197,7 @@ export function tokenMatchKind(
 // still pass inspect(), the normal search filters and the group budget.
 function matchesExactDishName(rowName: string, targetName: string): boolean {
   const lowered = targetName.toLowerCase()
-  return [rowName, rowName.replace(/\s*\([^()]*\)$/, '')].some(name => name.toLowerCase() === lowered)
+  return [rowName, rowName.replace(/(\s*\([^()]*\))+$/, '')].some(name => name.toLowerCase() === lowered)
 }
 
 function diagnose(rows: Row[], profile: Profile, limits: Limits, input: Filters,
@@ -201,10 +205,11 @@ function diagnose(rows: Row[], profile: Profile, limits: Limits, input: Filters,
   const branch = target.restaurant?.toLowerCase()
   const tokens = tokenizeQuery(target.query)
   const wantedSpice = resolveSpice(input)
+  const targetCuisine = target.cuisine?.toLowerCase().replace(/[_-]+/g, ' ')
   const exactDishTarget = input.dish_name && target.query?.toLowerCase() === input.dish_name.toLowerCase()
     ? input.dish_name
     : undefined
-  let foundRestaurant = false, foundDish = false, open = false, compatible = false
+  let foundRestaurant = false, foundDish = false, open = false, compatible = false, etaBlocked = false
   let cityPrice = Infinity, targetPrice = Infinity
   for (const row of rows) {
     const name = row.restaurant_name.toLowerCase()
@@ -213,13 +218,19 @@ function diagnose(rows: Row[], profile: Profile, limits: Limits, input: Filters,
     const dishMatches = exactDishTarget
       ? matchesExactDishName(row.name, exactDishTarget)
       : tokenMatchKind(row, tokens, false) === 'dish'
-    const matches = atBranch && (!target.cuisine || row.cuisine.toLowerCase().replace(/[_-]+/g, ' ') === target.cuisine.toLowerCase().replace(/[_-]+/g, ' ')) && dishMatches
+    const cuisineMatches = !targetCuisine ||
+      [row.cuisine, ...row.cuisines].some(c => c.toLowerCase().replace(/[_-]+/g, ' ').includes(targetCuisine))
+    const matches = atBranch && cuisineMatches && dishMatches
     if (matches) foundDish = true
     if (!row.is_open || !row.available) continue
     if (matches) open = true
     const { issues } = inspect(profile, limits, row)
     if (issues.some(issue => issue.startsWith('ALLERGEN_') || issue === 'DIET_CONFLICT')) continue
     if (matches) compatible = true
+    if (issues.some(issue => issue === 'ETA_EXCEEDED')) {
+      if (matches) etaBlocked = true
+      continue
+    }
     if (issues.some(issue => issue !== 'BUDGET_EXCEEDED') ||
         (wantedSpice && wantedSpice !== row.spice_level) || row.restaurant_rating < (input.min_rating ?? 0)) continue
     cityPrice = Math.min(cityPrice, row.price_paise)
@@ -227,10 +238,11 @@ function diagnose(rows: Row[], profile: Profile, limits: Limits, input: Filters,
   }
   const price = Number.isFinite(targetPrice) ? targetPrice : cityPrice
   const total = price * target.quantity + deliveryFee
-  const unitTooExpensive = price + deliveryFee > budget(profile, limits)
+  const unitTooExpensive = price + deliveryFee > cap
   return {
     reason: !foundRestaurant && branch ? 'missing_restaurant' : !foundDish ? 'missing_dish'
-      : !open ? 'closed' : !compatible ? 'diet_or_allergens' : !Number.isFinite(targetPrice) ? 'other_filters'
+      : !open ? 'closed' : !compatible ? 'diet_or_allergens'
+      : !Number.isFinite(targetPrice) ? (etaBlocked ? 'eta' : 'other_filters')
       : unitTooExpensive || total > cap ? 'budget' : 'available',
     price_scope: Number.isFinite(targetPrice) ? 'target' : 'city',
     minimum_total_paise: Number.isFinite(total) ? total : null,
@@ -283,7 +295,8 @@ export async function discover(
       dishMatch: boolean
     }
   >()
-  let tokens = tokenizeQuery(input.query)
+  const rawQuery = input.query ? transliterateDevanagari(input.query) : input.query
+  let tokens = tokenizeQuery(rawQuery)
   const cuisine = input.cuisine?.toLowerCase().replace(/[_-]+/g, ' ')
   const wantedSpice = resolveSpice(input)
 
@@ -294,21 +307,30 @@ export async function discover(
     (!cuisine || [row.cuisine,...row.cuisines].some(c=>c.toLowerCase().replace(/[_-]+/g,' ').includes(cuisine))) &&
     (!input.dish_name || matchesExactDishName(row.name,input.dish_name)))
 
-  // Fuzzy search is discovery only. Keep exact dish IDs, diagnostics and
-  // kitchen-scoped menu reads (including automated swaps) deterministic.
-  let correction:string|undefined
-  if(input.query && !target && !restaurantId && !input.dish_name &&
-    !rows.some(row=>tokenMatchKind(row,tokens,true))){
-    const eligible=filtered.filter(row=>!inspect(profile,limits,row).issues.length)
-    correction=correctedDish(input.query,eligible.map(row=>row.name))
-    if(correction) tokens=tokenizeQuery(correction)
+  // Compute eligibility once per filtered row so fuzzy fallback never re-inspects or leaks unsafe options.
+  const inspected = new Map<string, ReturnType<typeof inspect>>()
+  for (const row of filtered) inspected.set(row.dish_id, inspect(profile, limits, row))
+  const eligible = filtered.filter(row => !inspected.get(row.dish_id)!.issues.length)
+
+  // Fuzzy search is discovery only. Keep exact dish IDs and diagnostics deterministic.
+  let correction: string | undefined
+  let restaurant_correction: string | undefined
+  if (rawQuery && !target && !input.dish_name &&
+      !eligible.some(row => tokenMatchKind(row, tokens, !restaurantId))) {
+    correction = correctedDish(rawQuery, eligible.map(row => row.name))
+    if (correction) {
+      tokens = tokenizeQuery(correction)
+    } else if (!restaurantId) {
+      restaurant_correction = correctedRestaurant(rawQuery, eligible.map(row => row.restaurant_name))
+    }
   }
-  for (const row of filtered) {
-    if (correction && !row.name.toLowerCase().includes(correction.toLowerCase())) continue
+  const correctionLower = correction?.toLowerCase()
+  for (const row of eligible) {
+    if (correctionLower && !row.name.replace(/(\s*\([^()]*\))+$/, '').toLowerCase().includes(correctionLower) &&
+        !row.name.toLowerCase().includes(correctionLower)) continue
     const matchKind = tokenMatchKind(row, tokens, !restaurantId)
     if (!matchKind) continue
-    const { dish, issues, distance } = inspect(profile, limits, row)
-    if (issues.length) continue
+    const { dish, distance } = inspected.get(row.dish_id)!
     const group = groups.get(row.restaurant_id) ?? {
       restaurant_id: row.restaurant_id,
       name: row.restaurant_name,
@@ -345,6 +367,7 @@ export async function discover(
     return {
       restaurant_id: restaurantId,
       name: rows[0].restaurant_name,
+      ...(correction && { correction }),
       dishes: dishes.slice(cursor, end),
       next_cursor: end < dishes.length ? end : null,
     }
@@ -363,7 +386,8 @@ export async function discover(
       a.restaurant_id.localeCompare(b.restaurant_id)
   )
   return {
-    ...(correction && {correction}),
+    ...(correction && { correction }),
+    ...(restaurant_correction && { restaurant_correction }),
     ...(target && { diagnosis: diagnose(rows, profile, limits, input, target, cap) }),
     restaurants: hits.slice(cursor, end).map(({ dishMatch: _m, ...rest }) => rest),
     next_cursor: end < hits.length ? end : null,

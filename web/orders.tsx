@@ -39,7 +39,7 @@ export function useOrders(expired: () => void, lastOrder?: Order | null) {
     let watchdog: number | undefined
     let loading = false
     async function refresh() {
-      if (loading) return
+      if (loading || document.hidden) return
       loading = true
       try {
         const snapshot = await api<Order[]>('orders')
@@ -54,6 +54,11 @@ export function useOrders(expired: () => void, lastOrder?: Order | null) {
         loading = false
       }
     }
+    function stopPolling() {
+      polling = false
+      window.clearInterval(timer)
+      timer = undefined
+    }
     function fallback() {
       if (!active || polling) return
       polling = true
@@ -63,16 +68,25 @@ export function useOrders(expired: () => void, lastOrder?: Order | null) {
     }
     function received() {
       window.clearTimeout(watchdog)
+      if (polling) {
+        stopPolling()
+        setConnection('Live')
+      }
       // Some proxies send 200 and then buffer the event stream without errors.
       watchdog = window.setTimeout(fallback, 22000)
     }
     void refresh()
     watchdog = window.setTimeout(fallback, 3500)
     source.addEventListener('orders', event => {
-      const snapshot: Order[] = JSON.parse(event.data)
+      let snapshot: Order[]
+      try {
+        snapshot = JSON.parse(event.data) as Order[]
+      } catch {
+        return
+      }
+      if (!Array.isArray(snapshot)) return
       received()
-      polling = false
-      window.clearInterval(timer)
+      stopPolling()
       setConnection('Live')
       setOrders(previous => latest(previous, snapshot))
     })
@@ -131,6 +145,7 @@ export function Timeline({
   const finished = order.status === 'DELIVERED' || order.status === 'CANCELLED'
   return (
     <section ref={preview} className={'timeline delivery-preview '+order.status.toLowerCase()} aria-label="Order status">
+      <span className="sr-only" role="status" aria-atomic="true">{names[order.status]}: {riderUpdate[order.status]}</span>
       <button type="button" className="delivery-toggle" aria-expanded={expanded}
         aria-controls={detailsId} onClick={()=>setExpanded(open=>!open)}>
         <span className="delivery-toggle-top">
@@ -141,7 +156,7 @@ export function Timeline({
           <span className="delivery-price">{amount(order.total_paise)}</span>
           <ChevronDown className="delivery-chevron" size={18} aria-hidden/>
         </span>
-        <span className="rider-update" role="status" aria-atomic="true">
+        <span className="rider-update">
           <span className="rider-icon"><Rider size={23} aria-hidden/></span>
           <span key={order.status} className="rider-bubble"><b>{names[order.status]}</b> <span>{riderUpdate[order.status]}</span></span>
         </span>
@@ -162,10 +177,22 @@ export function Timeline({
       <div id={detailsId} hidden={!expanded}>
         <div className="delivery-details stack">
           <small>#{order.order_id.slice(0, 8)} · {timestamp.format(new Date(order.placed_at))}</small>
+          {order.payment_method && (
+            <small>
+              Payment · {order.payment_method === 'cod' ? 'Cash on delivery' : order.payment_method === 'upi_on_delivery' ? 'UPI on delivery' : 'Wallet'}
+              {order.payment_status ? ` (${order.payment_status.replaceAll('_', ' ').toLowerCase()})` : ''}
+            </small>
+          )}
           {order.kitchen_note && <small>Kitchen request · {order.kitchen_note}</small>}
           {items.length>0 && <div className="delivery-lines stack compact">
             {items.map((i,index)=><div className="spread" key={index}>
-              <span>{i.quantity} × {i.name}</span><span>{amount(i.quantity*i.price_paise)}</span>
+              <span>
+                {i.quantity} × {i.name}
+                {i.customizations && Object.keys(i.customizations).length > 0 && (
+                  <small> ({Object.entries(i.customizations).map(([k, v]) => `${k.replaceAll('_', ' ')}: ${v}`).join(', ')})</small>
+                )}
+              </span>
+              <span>{amount(i.quantity*i.price_paise)}</span>
             </div>)}
             {order.fees_paise!=null && <>
               <div className="spread delivery-subtotal"><span>Item subtotal</span><span>{amount(subtotalPaise)}</span></div>

@@ -1,8 +1,8 @@
 import { useEffect, useRef, useState } from 'react'
 import { AudioLines, Languages, Mic, PhoneOff, VolumeX } from 'lucide-react'
 import { HIGH_VALUE_THRESHOLD_PAISE } from '../src/policy-constants.ts'
-import { transliterateDevanagari } from '../src/genie/devanagari.ts'
-import { usesHinglish } from '../src/genie/hinglish.ts'
+import { transliterateDevanagari } from '../src/shared/devanagari.ts'
+import { usesHinglish } from '../src/shared/hinglish.ts'
 import type { ChatState, DishCard, Trace, Turn } from './api.ts'
 import './voice.css'
 
@@ -254,17 +254,16 @@ export function Voice(props: Props) {
     current.current.onActive(false)
   }
   useEffect(() => {
-    const hide = () => { if (document.hidden) stop() }
+    const hide = () => { if (document.hidden && phaseRef.current !== 'idle') stop() }
     const keydown = (e: KeyboardEvent) => {
+      if (phaseRef.current === 'idle') return
       if (e.key === 'Escape') stop()
       if (e.key === ' ' && phaseRef.current === 'speaking') {
         const tag = (e.target as HTMLElement | null)?.tagName
         if (tag !== 'INPUT' && tag !== 'TEXTAREA' && tag !== 'BUTTON' && tag !== 'SELECT') {
           e.preventDefault()
-          clearTtsTimers()
           spokenQueue.current = []
           queueSpeaking.current = false
-          window.speechSynthesis?.cancel()
           listen()
         }
       }
@@ -315,6 +314,7 @@ export function Voice(props: Props) {
     const next = spokenQueue.current.shift()
     if (!next) {
       queueSpeaking.current = false
+      clearTtsTimers()
       onComplete?.()
       return
     }
@@ -333,7 +333,16 @@ export function Voice(props: Props) {
       if (generation.current !== id) return
       queueSpeaking.current = false
       spokenQueue.current = []
+      clearTtsTimers()
       onComplete?.()
+    }
+    if (!ttsKeepalive.current) {
+      ttsKeepalive.current = window.setInterval(() => {
+        if (window.speechSynthesis?.speaking && !window.speechSynthesis.paused) {
+          window.speechSynthesis.pause()
+          window.speechSynthesis.resume()
+        }
+      }, 10000)
     }
     window.speechSynthesis.speak(line)
   }
@@ -389,9 +398,10 @@ export function Voice(props: Props) {
       window.setTimeout(() => {
         if (generation.current !== id) return
         const p = current.current.pending
-        const cue = approvalPhrase(p)
-        if (p?.kind === 'place' && p.cart) speak(spokenReview(p, response))
-        else speak(response + (p ? ' For voice approval say ' + cue + '.' : ''))
+        const useHindi = voiceLangRef.current === 'hi-IN' || usesHinglish(text) || usesHinglish(response)
+        const cue = approvalPhrase(p, useHindi)
+        if (p?.kind === 'place' && p.cart) speak(spokenReview(p, response, useHindi), useHindi)
+        else speak(response + (p ? (useHindi ? ' Approve karne ke liye boliye ' + cue + '.' : ' For voice approval say ' + cue + '.') : ''), useHindi)
       }, 120)
     })()
   }
@@ -414,6 +424,8 @@ export function Voice(props: Props) {
       if (generation.current !== id) return
       if (event?.error === 'no-speech' && noSpeechRetries.current < 3) {
         noSpeechRetries.current++
+        rec.onresult = rec.onend = rec.onerror = null
+        active.current = null
         window.setTimeout(() => { if (generation.current === id) listen(false) }, 250)
         return
       }
@@ -535,7 +547,7 @@ export function Voice(props: Props) {
             <button
               type="button"
               className="voice-end"
-              onClick={() => { clearTtsTimers(); window.speechSynthesis?.cancel(); listen() }}
+              onClick={() => listen()}
             >
               <VolumeX size={15} /> Stop speaking
             </button>
@@ -547,11 +559,7 @@ export function Voice(props: Props) {
         listening={phase === 'listening'}
         speaking={phase === 'speaking'}
         autoBargeIn={autoBargeIn}
-        onBargeIn={() => {
-          clearTtsTimers()
-          window.speechSynthesis?.cancel()
-          listen()
-        }}
+        onBargeIn={() => listen()}
       />
       <p aria-live="polite">{transcript || 'Ask for food, review your cart or create a group link.'}</p>
       {live && phase === 'thinking' && props.streamingTrace && props.streamingTrace.length > 0 && (
@@ -579,8 +587,9 @@ export function Voice(props: Props) {
                 window.setTimeout(() => {
                   if (generation.current !== id) return
                   const next = current.current.pending
-                  const cue = approvalPhrase(next)
-                  speak(response + (next ? ' For voice approval say ' + cue + '.' : ''))
+                  const useHindi = voiceLangRef.current === 'hi-IN' || usesHinglish(response)
+                  const cue = approvalPhrase(next, useHindi)
+                  speak(response + (next ? (useHindi ? ' Approve karne ke liye boliye ' + cue + '.' : ' For voice approval say ' + cue + '.') : ''), useHindi)
                 }, 120)
               })
             }}

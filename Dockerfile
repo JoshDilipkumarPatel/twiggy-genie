@@ -1,5 +1,6 @@
 FROM node:24-bookworm-slim AS build
 WORKDIR /app
+ENV NPM_CONFIG_UPDATE_NOTIFIER=false
 COPY package*.json ./
 RUN --mount=type=cache,id=twiggy-genie-npm,target=/root/.npm \
     npm ci --no-audit --no-fund --prefer-offline --maxsockets=6 --fetch-timeout=45000 --fetch-retries=2

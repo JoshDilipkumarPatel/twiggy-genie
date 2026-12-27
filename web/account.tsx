@@ -114,11 +114,7 @@ export function Access({cities, enter, notice}: { cities: Cities, enter: (p: Pro
     setError('')
     try {
       const [lat, lon] = cities[preset.city]
-      const suffix = crypto.randomUUID().slice(0, 8)
-      const password = 'Demo-' + crypto.randomUUID()
-      const profile = await api<Profile>('auth/register', {
-        email: `demo-${suffix}@example.test`,
-        password,
+      const profile = await api<Profile>('auth/demo', {
         profile: {
           city: preset.city,
           address: '12, Mango Lane',

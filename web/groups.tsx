@@ -1,11 +1,8 @@
 import { useEffect, useImperativeHandle, useRef, useState, type Ref } from 'react'
 import { createPortal } from 'react-dom'
 import { Copy, UsersRound } from 'lucide-react'
-import { ALLERGEN_LABELS } from '../src/policy-constants.ts'
 import { Modal } from './account.tsx'
-import { amount, api, explain, label, RequestError, type Cart, type GroupChangeNotice, type GroupSummary } from './api.ts'
-
-const allergenName = (code: string) => ALLERGEN_LABELS[code] ?? label(code)
+import { allergenName, amount, api, explain, RequestError, type Cart, type GroupChangeNotice, type GroupSummary } from './api.ts'
 
 type Shared = {
   restaurant: string, version: number, total: number,
@@ -59,6 +56,7 @@ export function ShareCart({
       .then(s => {
         if (!mounted) return
         setActiveOnServer(s.active)
+        if (!s.active) setUrl('')
         setExpiresAt(s.expires_at)
         onSummary?.(s)
       })
@@ -72,7 +70,14 @@ export function ShareCart({
     let active = true
     let polling = false
     let pollTimer: number | undefined
+    let watchdog: number | undefined
     const source = new EventSource('/api/group/events')
+
+    function stopPolling() {
+      polling = false
+      window.clearInterval(pollTimer)
+      pollTimer = undefined
+    }
 
     function startPolling() {
       if (!active || polling) return
@@ -80,22 +85,38 @@ export function ShareCart({
       pollTimer = window.setInterval(() => {
         if (document.hidden || busyRef.current) return
         void refresh().catch(e => {
-          if (e instanceof RequestError && e.code === 'UNAUTHORIZED') onUnauthorized?.()
-          else setNotice(explain(e))
+          if (e instanceof RequestError && e.code === 'UNAUTHORIZED') {
+            active = false
+            stopPolling()
+            onUnauthorized?.()
+          } else setNotice(explain(e))
         })
         void api<GroupSummary>('group/summary')
-          .then(s => { if (active) { setActiveOnServer(s.active); setExpiresAt(s.expires_at); onSummary?.(s) } })
-          .catch(() => {})
+          .then(s => { if (active) { setActiveOnServer(s.active); if (!s.active) setUrl(''); setExpiresAt(s.expires_at); onSummary?.(s) } })
+          .catch(e => {
+            if (e instanceof RequestError && e.code === 'UNAUTHORIZED') {
+              active = false
+              stopPolling()
+              onUnauthorized?.()
+            }
+          })
       }, 4000)
     }
 
+    function markAlive() {
+      window.clearTimeout(watchdog)
+      if (polling) stopPolling()
+      watchdog = window.setTimeout(startPolling, 22000)
+    }
+
+    watchdog = window.setTimeout(startPolling, 3500)
     source.addEventListener('group', event => {
       if (!active) return
-      polling = false
-      window.clearInterval(pollTimer)
+      markAlive()
       try {
         const payload = JSON.parse(event.data) as { summary: GroupSummary; notice: GroupChangeNotice | null }
         setActiveOnServer(payload.summary.active)
+        if (!payload.summary.active) setUrl('')
         setExpiresAt(payload.summary.expires_at)
         onSummary?.(payload.summary)
         if (payload.notice?.dish_name && payload.notice.actor) {
@@ -106,14 +127,21 @@ export function ShareCart({
         // Ignore malformed SSE payload safely.
       }
     })
+    source.addEventListener('heartbeat', () => {
+      if (active) markAlive()
+    })
     source.onerror = startPolling
 
     return () => {
       active = false
-      window.clearInterval(pollTimer)
+      window.clearTimeout(watchdog)
+      stopPolling()
       source.close()
     }
   }, [needsLiveStream])
+
+  const summaryRef = useRef(summary)
+  summaryRef.current = summary
 
   useEffect(() => {
     if (!isActive || !expiresAt) return
@@ -122,6 +150,7 @@ export function ShareCart({
       setUrl('')
       setActiveOnServer(false)
       setExpiresAt(null)
+      if (summaryRef.current) onSummary?.({ ...summaryRef.current, active: false, expires_at: null })
       setNotice('The link expired. Create another to keep sharing.')
     }, remaining)
     return () => clearTimeout(timer)
@@ -146,7 +175,14 @@ export function ShareCart({
         setNotice('Group link created. Ready to share for 30 minutes.')
         return 'Your group link is ready. You can copy it from the pop-up.'
       }
-    } catch (e) { setNotice(explain(e)); return explain(e) }
+    } catch (e) {
+      if (e instanceof RequestError && e.code === 'UNAUTHORIZED') {
+        onUnauthorized?.()
+        return explain(e)
+      }
+      setNotice(explain(e))
+      return explain(e)
+    }
     finally { setBusy(false) }
   }
 
@@ -205,14 +241,17 @@ export function JoinCart({browseOwn,onUnauthorized}:{browseOwn:(query:string)=>v
   const selected = kitchens.includes(kitchen) ? kitchen : kitchens.includes(cart?.restaurant ?? '') ? cart?.restaurant : kitchens[0]
   const [notice, setNotice] = useState('')
   const [busy, setBusy] = useState(false)
+  const busyRef = useRef(busy)
+  busyRef.current = busy
   useEffect(() => {
     const changed = () => { setCart(undefined); setNotice(''); setRawHash(location.hash) }
     window.addEventListener('hashchange', changed)
     return () => window.removeEventListener('hashchange', changed)
   }, [])
   useEffect(() => {
-    if (!token || busy) return
+    if (!token) return
     let active = true
+    let timer: ReturnType<typeof setInterval> | undefined
     async function load() {
       try {
         const result = await api<Shared>('group/view', { token })
@@ -220,14 +259,15 @@ export function JoinCart({browseOwn,onUnauthorized}:{browseOwn:(query:string)=>v
       } catch (e) {
         if (e instanceof RequestError && e.code === 'UNAUTHORIZED') {
           active = false
+          if (timer) clearInterval(timer)
           onUnauthorized?.()
         } else if (active) { setCart(undefined); setNotice(explain(e)) }
       }
     }
     void load()
-    const timer = setInterval(() => { if (!document.hidden) void load() }, 4000)
-    return () => { active = false; clearInterval(timer) }
-  }, [token, busy])
+    timer = setInterval(() => { if (!document.hidden && !busyRef.current) void load() }, 4000)
+    return () => { active = false; if (timer) clearInterval(timer) }
+  }, [token])
   if (invalidInvite) {
     return <Modal title="Group invite link" close={() => { setRawHash(''); history.replaceState(null, '', location.pathname) }}>
       <p role="alert" className="error">That group invite link looks incomplete or invalid. Ask the host to copy a fresh link.</p>
@@ -238,7 +278,7 @@ export function JoinCart({browseOwn,onUnauthorized}:{browseOwn:(query:string)=>v
     if (!cart || busy) return
     setBusy(true)
     try {
-      setCart(await api<Shared>('group/add', { token, cart_version: cart.version, dish_id: id }))
+      setCart(await api<Shared>('group/add', { token, cart_version: cart.version, dish_id: id, allow_split: Boolean(cart.choices.find(d => d.id === id)?.fee) }))
       setNotice('Added. The host will review the final order.')
     } catch (e) {
       if (e instanceof RequestError && e.code === 'UNAUTHORIZED') onUnauthorized?.()

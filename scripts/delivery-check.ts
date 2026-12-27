@@ -22,7 +22,7 @@ const shot=(name:string)=>page!.screenshot({path:'test-results/delivery-'+name+'
 const button=(name:string)=>page!.getByRole('button',{name,exact:true})
 try {
   server=await startServer()
-  browser=await chromium.launch({channel:'chrome'})
+  browser=await chromium.launch(process.env.PLAYWRIGHT_CHANNEL==='bundled'?{}:{channel:process.env.PLAYWRIGHT_CHANNEL??'chrome'})
   page=await browser.newPage({viewport:{width:1390,height:900}})
   page.on('pageerror',e=>errors.push(e.message))
   page.setDefaultTimeout(22000)

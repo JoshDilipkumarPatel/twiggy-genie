@@ -12,10 +12,10 @@
 .meal-block{border:1px solid var(--line);background:var(--paper);border-radius:18px;padding:20px;display:grid;grid-template-columns:minmax(0,1fr);gap:13px;align-content:start}
 .meals summary,.kitchen-request summary{font-weight:650;cursor:pointer}
 .meals summary:hover{color:var(--brand)}
-.meal-link{text-align:left;color:var(--brand-dark);font-weight:600;font-size:14px}
+.meal-link{text-align:left;color:var(--brand-dark);font-weight:600;font-size:14px;min-height:24px;min-width:24px;display:inline-flex;align-items:center}
 .meal-link:hover{text-decoration:underline}
 .meal-line{display:grid;gap:7px;grid-template-columns:minmax(0,1fr) 82px 31px}
-.meal-line button,.dish-tile .spread button{font-size:22px}
+.meal-line button,.dish-tile .spread button{font-size:22px;min-width:28px;min-height:28px}
 .meal-fields,.meal-deck,.meal-options{display:grid;gap:12px;grid-template-columns:repeat(2,minmax(0,1fr))}
 .meal-deck{grid-template-columns:repeat(auto-fit,minmax(min(238px,100%),1fr))}
 .meals label{min-width:0;font-size:13px}
@@ -51,7 +51,7 @@
   .meals{padding:16px 13px 36px;gap:12px}
   .meal-banner,.meal-block{padding:14px}
   .meal-banner img{max-width:96px}
-  .meal-line{grid-template-columns:minmax(0,1fr) 68px 21px}
+  .meal-line{grid-template-columns:minmax(0,1fr) 68px 28px}
   .meal-line select,.meal-fields select{padding:7px;font-size:13px}
   .meal-options button{padding:9px;font-size:12px}
   .meal-options{grid-template-columns:repeat(auto-fit,minmax(min(105px,100%),1fr))}

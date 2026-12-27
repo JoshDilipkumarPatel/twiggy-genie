@@ -489,8 +489,8 @@ test('OAuth 2.1 + PKCE discovery, DCR, consent, token exchange, and logout revoc
   })
   assert.equal(wrongRes.status, 400)
 
-  // Issue a fresh code and exchange with valid verifier.
-  const approve2 = await fetch(origin + '/oauth/authorize', {
+  // Issue a fresh code and exchange with valid verifier (CSRF binds state + 10-min TTL).
+  const missingState = await fetch(origin + '/oauth/authorize', {
     method: 'POST',
     redirect: 'manual',
     headers: { Cookie: 'twiggy_session=' + session, 'Content-Type': 'application/x-www-form-urlencoded' },
@@ -499,6 +499,18 @@ test('OAuth 2.1 + PKCE discovery, DCR, consent, token exchange, and logout revoc
       scope: 'mcp:read mcp:order', decision: 'approve',
     }),
   })
+  assert.equal(missingState.status, 403)
+
+  const approve2 = await fetch(origin + '/oauth/authorize', {
+    method: 'POST',
+    redirect: 'manual',
+    headers: { Cookie: 'twiggy_session=' + session, 'Content-Type': 'application/x-www-form-urlencoded' },
+    body: new URLSearchParams({
+      csrf, client_id, redirect_uri: redirectUri, code_challenge: challenge,
+      scope: 'mcp:read mcp:order', state: 'xyz123', decision: 'approve',
+    }),
+  })
+  assert.equal(approve2.status, 302)
   const code2 = new URL(approve2.headers.get('location')!).searchParams.get('code')!
   const tokenRes = await fetch(origin + '/oauth/token', {
     method: 'POST',
@@ -512,8 +524,30 @@ test('OAuth 2.1 + PKCE discovery, DCR, consent, token exchange, and logout revoc
   const { access_token } = await tokenRes.json()
   assert.equal((await listTools({ Authorization: 'Bearer ' + access_token })).status, 200)
 
-  // Logout cascades revocation to the OAuth-issued token.
-  const { revoke } = await import('../src/accounts.ts')
-  await revoke(session)
+  // Disconnecting assistants also revokes unexpired pending OAuth authorization codes.
+  const approve3 = await fetch(origin + '/oauth/authorize', {
+    method: 'POST',
+    redirect: 'manual',
+    headers: { Cookie: 'twiggy_session=' + session, 'Content-Type': 'application/x-www-form-urlencoded' },
+    body: new URLSearchParams({
+      csrf, client_id, redirect_uri: redirectUri, code_challenge: challenge,
+      scope: 'mcp:read mcp:order', state: 'xyz123', decision: 'approve',
+    }),
+  })
+  const pendingCode = new URL(approve3.headers.get('location')!).searchParams.get('code')!
+  const { disconnectAssistants, revoke } = await import('../src/accounts.ts')
+  await disconnectAssistants(userId)
   assert.equal((await listTools({ Authorization: 'Bearer ' + access_token })).status, 401)
+  const postDisconnect = await fetch(origin + '/oauth/token', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+    body: new URLSearchParams({
+      grant_type: 'authorization_code', code: pendingCode, redirect_uri: redirectUri,
+      client_id, code_verifier: verifier,
+    }),
+  })
+  assert.equal(postDisconnect.status, 400)
+
+  // Logout cascades revocation cleanly.
+  await revoke(session)
 })

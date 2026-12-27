@@ -234,7 +234,7 @@ test('high-value external attestation binds both tokens to the same quote, chann
   await denied(place(u, confirmation_id), 'HIGH_VALUE_CONFIRMATION_REQUIRED')
   await denied(runTool(u, 'preview_order', { acknowledge_high_value: true }), 'INVALID_ACKNOWLEDGEMENT')
   await denied(runTool(other, 'preview_order', ack), 'INVALID_CONFIRMATION')
-  await denied(runTool(u, 'preview_order', ack, 'genie'), 'INVALID_ACKNOWLEDGEMENT')
+  await denied(runTool(u, 'preview_order', ack, 'genie'), 'INVALID_CONFIRMATION')
   const { high_value_confirmation_id } = await runTool(u, 'preview_order', ack)
   assert.ok(high_value_confirmation_id && high_value_confirmation_id !== confirmation_id)
   const secondQuote = await preview(u)
@@ -354,4 +354,34 @@ test('restaurant sorting, cross-city get_menu, spice/eta aliases, split-cart swa
   const emptied = await add(u, alt.dish_id, { operation: 'remove' })
   assert.equal(emptied.items.length, 0)
   assert.equal(emptied.max_total, 5000)
+})
+
+test('every channel requires its own second token above the threshold', async t => {
+  for (const channel of ['genie', 'web'] as const) {
+    const u = await account(t, { budget: 3000 })
+    await add(u, 'D0008')
+    const { confirmation_id } = await runTool(u, 'preview_order', {}, channel)
+    await denied(place(u, confirmation_id), 'INVALID_CONFIRMATION')
+    await denied(runTool(u, 'place_order', { confirmation_id }, channel), 'HIGH_VALUE_CONFIRMATION_REQUIRED')
+    assert.equal(await countOrders(u), 0)
+    const ack = await runTool(u, 'preview_order', {
+      acknowledge_confirmation_id: confirmation_id, acknowledge_high_value: true
+    }, channel)
+    assert.ok(ack.high_value_confirmation_id)
+    await runTool(u,'place_order',{confirmation_id,high_value_confirmation_id:ack.high_value_confirmation_id},channel)
+    assert.equal(await countOrders(u), 1)
+  }
+})
+
+test('payment changes invalidate the quote, including first preference insertion', async t => {
+  const u = await account(t)
+  await add(u,'D0004')
+  const first = await preview(u)
+  assert.equal(first.payment_method,'cod')
+  await pool.query("INSERT INTO user_preferences(user_id,payment_method) VALUES ($1,'simulated_wallet') ON CONFLICT (user_id) DO UPDATE SET payment_method='simulated_wallet'", [u])
+  await denied(place(u, first.confirmation_id), 'STALE_PREVIEW')
+  assert.equal(await countOrders(u),0)
+  const next = await preview(u)
+  assert.equal(next.payment_method,'simulated_wallet')
+  assert.equal((await place(u,next.confirmation_id)).payment_status,'COLLECTED')
 })

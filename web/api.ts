@@ -1,3 +1,4 @@
+import { ALLERGEN_LABELS } from '../src/policy-constants.ts'
 import type { Cart, Dish, Order } from '../src/commerce/schemas.ts'
 import type { GroupChangeNotice, GroupSummary } from '../src/commerce/groups.ts'
 import type { ContextSuggestion } from '../src/genie/context.ts'
@@ -43,6 +44,7 @@ export type BrowseRestaurant = {
 }
 export type BrowseResult = {
   correction?: string
+  restaurant_correction?: string
   restaurants: BrowseRestaurant[]
   next_cursor: number | null
 }
@@ -68,18 +70,20 @@ const currency = new Intl.NumberFormat('en-IN', {
 export const rupees = (n: number) => currency.format(n)
 export const amount = (paise: number) => rupees(paise / 100)
 export const label = (code: string) => code.replaceAll('_', ' ').toLowerCase()
+export const allergenName = (code: string) => ALLERGEN_LABELS[code] ?? label(code)
 
 const messages: Record<string, string> = {
   ALLERGEN_CONFLICT: 'This dish conflicts with the allergy limits on this cart. Your cart is unchanged.',
   ALLERGEN_UNKNOWN: 'Allergen information is missing. This dish cannot be added.',
   DIET_CONFLICT: 'This dish conflicts with the diet on this cart.',
   GROUP_INACTIVE: 'This invite is unavailable. Check that you are a guest in the host’s city and the link is current.',
-  GROUP_LIMITS: 'This cart falls outside your diet, allergy or total budget limits.',
+  GROUP_LIMITS: 'This change doesn’t fit the group’s limits. Choose another dish from the shared menu.',
   INVALID_LOGIN: 'Check your email and password and try again.',
   ACCOUNT_UNAVAILABLE: 'That email is unavailable. Try logging in or use another email.',
   INVALID_INPUT: 'Check the form fields and try again.',
   OUTSIDE_CITY: 'Choose coordinates within half a degree of the example city location.',
   AUTH_BUSY: 'Login is busy. Try again in a moment.',
+  CHAT_BUSY: 'Genie is busy right now. Try again in a moment.',
   RATE_LIMITED: 'Too many requests. Wait a minute and try again.',
   SERVICE_ERROR: 'Twiggy could not complete this request. Check your cart and orders before retrying.',
   CART_CHANGED: 'Your cart has changed. Review it again before confirming.',

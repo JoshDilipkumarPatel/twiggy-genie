@@ -8,7 +8,7 @@ export type Plan = {
   items: Choice[], total:number, latest:number, spread:number, kitchens:number
 }
 
-export const baseDish=(name:string)=>name.replace(/\s*\([^()]*\)\s*$/,'').trim()
+export const baseDish=(name:string)=>name.replace(/(\s*\([^()]*\))+\s*$/,'').trim()
 export function flattenMenu(menu:BrowseResult) {
   return menu.restaurants.flatMap(k=>k.dishes.map(d=>({...d,kitchen:k.name,kitchenId:k.restaurant_id})))
 }

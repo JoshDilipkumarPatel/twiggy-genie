@@ -1,9 +1,10 @@
+import { runtime } from './config.ts'
 import { execFileSync } from 'node:child_process'
 import { randomBytes } from 'node:crypto'
 import { setTimeout as wait } from 'node:timers/promises'
 import { catalogOrigin } from './data/config.ts'
 
-const testing = process.env.NODE_ENV === 'test'
+const testing = runtime.test
 // Test runs must never seed or mutate the developer's deployment database.
 export const databaseUrl = testing ? process.env.TWIGGY_TEST_DATABASE_URL : process.env.DATABASE_URL
 if (testing && databaseUrl && databaseUrl === process.env.DATABASE_URL) {

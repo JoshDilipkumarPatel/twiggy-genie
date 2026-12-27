@@ -36,7 +36,7 @@ The original request still counts as a strict failure. The saved offline and hyb
 
 ## Adversarial Red-Team & Interactive Voice Check
 
-Run `npm run redteam` (`18/18 passed, 0 bypasses`) to demonstrate prompt-injection stripping, jailbreak/exfiltration blocking, wheat→gluten & `ALLERGEN_UNKNOWN` fail-closed guards, fee-inclusive budget checks, `>₹2,000` double confirmation, forged/expired/mutated tokens, cross-tenant IDOR, 10-way concurrent `place_order` idempotency, and vision-note injection blocking. Open **Inspector** in the left rail to watch live `Postgres LISTEN/NOTIFY` state, per-tool p50/p95 latency, LLM cache hit rate, and guardrail block counters.
+Run `npm run redteam` (`18/18 passed, 0 bypasses`) to demonstrate prompt-injection stripping, jailbreak/exfiltration blocking, wheat→gluten & `ALLERGEN_UNKNOWN` fail-closed guards, fee-inclusive budget checks, `>₹2,000` double confirmation, forged/expired/mutated tokens, cross-tenant IDOR, 10-way concurrent `place_order` idempotency, and vision-note injection blocking. Open **Inspector** in the left rail (and click **Refresh** after actions) to inspect live `Postgres LISTEN/NOTIFY` state, per-tool p50/p95 latency, LLM cache hit rate, and guardrail block counters.
 
 For interactive partial multi-dish ordering, try `“Order one pav bhaji and two masala dosa”` on a vegetarian Bengaluru ₹500 account: Genie adds the eligible `Pav Bhaji` to your cart for review immediately, skips `2 × masala dosa` (exceeds budget), and displays quick-action chips (`Try 1 × masala dosa`, `Browse masala dosa`). In voice chat, approve with **`“confirm order”`** or **`“yes place order”`** (bare `“yes”` is still rejected), watch live tool badges while speaking, or tap the inline Confirm/Decline chips.
 

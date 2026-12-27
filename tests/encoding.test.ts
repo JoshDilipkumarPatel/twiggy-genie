@@ -34,10 +34,10 @@ test('authored source and docs are valid UTF-8 with no mojibake', () => {
 })
 
 test('key UI, Genie, and docs files preserve expected UTF-8 punctuation and currency symbols', () => {
-  const flow = readFileSync('src/genie/flow.ts', 'utf8')
-  assert.ok(flow.includes('₹'), 'src/genie/flow.ts should format INR with ₹')
-  assert.ok(flow.includes(' × '), 'src/genie/flow.ts should format quantities with ×')
-  assert.ok(flow.includes(' • '), 'src/genie/flow.ts should format summaries with •')
+  const flow = readFileSync('src/genie/replies.ts', 'utf8')
+  assert.ok(flow.includes('₹'), 'src/genie/replies.ts should format INR with ₹')
+  assert.ok(flow.includes(' × '), 'src/genie/replies.ts should format quantities with ×')
+  assert.ok(flow.includes(' • '), 'src/genie/replies.ts should format summaries with •')
 
   const main = readFileSync('web/main.tsx', 'utf8')
   assert.ok(main.includes('What’s on the menu?'), 'web/main.tsx should contain clean UTF-8 apostrophe')

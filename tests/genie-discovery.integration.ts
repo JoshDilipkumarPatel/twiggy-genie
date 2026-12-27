@@ -379,13 +379,22 @@ test('P0-1: tapping a chat suggestion card preserves request budget cap and bloc
     assert.equal(cart.total_paise, 29200)
     assert.equal(cart.max_total, 350)
 
+    // Clicking a second card from the same suggestion batch remains valid (does not fail with STALE_SUGGESTION).
+    if (cards.length > 1 && cards[1].suggestion_id) {
+      const secondRes = await a.request('cart/suggestion', {
+        suggestion_id: cards[1].suggestion_id,
+        expected_cart_version: cart.cart_version,
+      })
+      assert.notEqual((await secondRes.clone().json()).error, 'STALE_SUGGESTION')
+    }
+
     const overRes = await a.request('cart/edit', {
       operation: 'set',
       dish_id: cards[0].dish_id,
       quantity: 2,
       expected_cart_version: cart.cart_version,
     })
-    assert.equal(overRes.status, 400)
+    assert.equal(overRes.status, 409)
     assert.equal((await overRes.json()).error, 'BUDGET_EXCEEDED')
     assert.equal((await (await a.request('cart')).json()).total_paise, 29200)
 

@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto'
 import type { PoolClient } from 'pg'
-import { pool } from '../db.ts'
+import { pool, tx } from '../db.ts'
 import { Fault } from '../errors.ts'
 import {
   budget,
@@ -12,10 +12,10 @@ import {
   type Profile,
   type State,
 } from './catalog.ts'
-import { normalizeAllergens } from '../policy.ts'
+import { normalizeAllergens, validateCustomizations } from '../policy.ts'
 import type { Cart, Edit } from './schemas.ts'
 
-const dietRank = { jain: 0, veg: 1, eggetarian: 2, nonveg: 3 }
+import { DIET_RANK as dietRank } from '../policy-constants.ts'
 
 export function digest(value: string) {
   return createHash('sha256').update(value).digest('hex')
@@ -37,8 +37,8 @@ export async function readContext(userId: string) {
     diet: null,
     exclude_allergens: [],
   }
-  const { rows } = await pool.query<{ dish_id: string; quantity: number }>(
-    'SELECT dish_id, quantity FROM cart_items WHERE user_id = $1',
+  const { rows } = await pool.query<{ dish_id: string; quantity: number; customizations: Record<string, string> }>(
+    'SELECT dish_id, quantity, customizations FROM cart_items WHERE user_id = $1',
     [userId]
   )
   const { rows: contribRows } = await pool.query<Profile>(
@@ -55,6 +55,7 @@ export async function readContext(userId: string) {
     contributors: contribRows,
     state,
     quantities: new Map(rows.map(item => [item.dish_id, item.quantity])),
+    customizations: new Map(rows.filter(r => r.customizations && Object.keys(r.customizations).length > 0).map(r => [r.dish_id, r.customizations])),
   }
 }
 
@@ -89,8 +90,8 @@ export async function lockCart(db: PoolClient, userId: string) {
   const state = (
     await db.query<State>('SELECT * FROM carts WHERE user_id = $1 FOR UPDATE', [userId])
   ).rows[0]
-  const { rows } = await db.query<{ dish_id: string; restaurant_id: string; quantity: number }>(
-    'SELECT dish_id, restaurant_id, quantity FROM cart_items WHERE user_id = $1',
+  const { rows } = await db.query<{ dish_id: string; restaurant_id: string; quantity: number; customizations: Record<string, string> }>(
+    'SELECT dish_id, restaurant_id, quantity, customizations FROM cart_items WHERE user_id = $1',
     [userId]
   )
   return {
@@ -99,6 +100,7 @@ export async function lockCart(db: PoolClient, userId: string) {
     contributors,
     state,
     quantities: new Map(rows.map(item => [item.dish_id, item.quantity])),
+    customizations: new Map(rows.filter(r => r.customizations && Object.keys(r.customizations).length > 0).map(r => [r.dish_id, r.customizations])),
     previousRestaurants: new Set(rows.map(item => item.restaurant_id)),
   }
 }
@@ -126,15 +128,29 @@ function buildCart(
   contributors: Profile[],
   state: State,
   quantities: Map<string, number>,
+  customizations: Map<string, Record<string, string>>,
   rows: Awaited<ReturnType<typeof readRows>>
 ): Cart {
   const effective = effectiveLimits(state, contributors)
+  const effectiveDiet = effective.diet && dietRank[effective.diet] < dietRank[profile.diet] ? effective.diet : profile.diet
+  const effectiveAllergens = new Set([...profile.allergens, ...effective.exclude_allergens])
+  if (effectiveAllergens.has('wheat')) effectiveAllergens.add('gluten')
+  if (effectiveAllergens.has('gluten')) effectiveAllergens.add('wheat')
   const issues = new Set<string>()
   const items = rows.map(row => {
     const checks = inspect(profile, effective, row)
     for (const issue of checks.issues) issues.add(issue)
     const quantity = quantities.get(row.dish_id)!
-    return { ...checks.dish, quantity, line_total_paise: row.price_paise * quantity }
+    const custom = customizations.get(row.dish_id)
+    for (const issue of validateCustomizations(custom, effectiveAllergens, effectiveDiet)) {
+      issues.add(issue)
+    }
+    return {
+      ...checks.dish,
+      quantity,
+      line_total_paise: row.price_paise * quantity,
+      ...(custom && Object.keys(custom).length ? { customizations: custom } : {}),
+    }
   })
   const subtotal = items.reduce((sum, line) => sum + line.line_total_paise, 0)
   const kitchens = new Map<string, NonNullable<Cart['deliveries']>[number]>()
@@ -180,9 +196,9 @@ function buildCart(
   }
 }
 
-export async function quote({ db, profile, contributors, state, quantities }: Context): Promise<Cart> {
+export async function quote({ db, profile, contributors, state, quantities, customizations }: Context): Promise<Cart> {
   const rows = await lockedRows(db, [...quantities.keys()])
-  return buildCart(profile, contributors, state, quantities, rows)
+  return buildCart(profile, contributors, state, quantities, customizations, rows)
 }
 
 export async function quoteReadOnly({
@@ -190,9 +206,10 @@ export async function quoteReadOnly({
   contributors,
   state,
   quantities,
+  customizations,
 }: Awaited<ReturnType<typeof readContext>>): Promise<Cart> {
   const rows = await readRows(pool, [...quantities.keys()])
-  return buildCart(profile, contributors, state, quantities, rows)
+  return buildCart(profile, contributors, state, quantities, customizations, rows)
 }
 
 export function requireEligible(cart: Cart) {
@@ -222,10 +239,15 @@ async function save(ctx: Context, cart: Cart) {
   )
   if (cart.items.length) {
     await db.query(
-      `INSERT INTO cart_items(user_id, restaurant_id, dish_id, quantity)
-       SELECT $1, * FROM unnest($2::text[], $3::text[], $4::int[])`,
-      [user_id, cart.items.map(i => cart.deliveries?.find(d=>d.dish_ids.includes(i.dish_id))?.restaurant_id ?? cart.restaurant_id),
-        cart.items.map(i => i.dish_id), cart.items.map(i => i.quantity)]
+      `INSERT INTO cart_items(user_id, restaurant_id, dish_id, quantity, customizations)
+       SELECT $1, * FROM unnest($2::text[], $3::text[], $4::int[], $5::jsonb[])`,
+      [
+        user_id,
+        cart.items.map(i => cart.deliveries?.find(d => d.dish_ids.includes(i.dish_id))?.restaurant_id ?? cart.restaurant_id),
+        cart.items.map(i => i.dish_id),
+        cart.items.map(i => i.quantity),
+        cart.items.map(i => JSON.stringify(i.customizations ?? {})),
+      ]
     )
     // Remove contributions for deleted dishes and clamp guest quantities to what remains in the cart.
     await db.query(
@@ -236,12 +258,36 @@ async function save(ctx: Context, cart: Cart) {
           )`,
       [user_id]
     )
+    // Trim guest contributions so SUM(gc.quantity) <= ci.quantity per dish, pruning zero-quantity rows.
     await db.query(
-      `UPDATE group_contributions gc
-          SET quantity = LEAST(gc.quantity, ci.quantity), updated_at = now()
-         FROM cart_items ci
-        WHERE gc.owner_id = $1 AND ci.user_id = $1 AND ci.dish_id = gc.dish_id
-          AND gc.quantity > ci.quantity`,
+      `WITH ranked AS (
+         SELECT gc.owner_id, gc.contributor_id, gc.dish_id, gc.quantity, ci.quantity AS cart_qty,
+                COALESCE(SUM(gc.quantity) OVER (
+                  PARTITION BY gc.owner_id, gc.dish_id
+                  ORDER BY gc.updated_at ASC, gc.contributor_id ASC
+                  ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING
+                ), 0) AS prior_qty
+           FROM group_contributions gc
+           JOIN cart_items ci ON ci.user_id = gc.owner_id AND ci.dish_id = gc.dish_id
+          WHERE gc.owner_id = $1
+       ),
+       adjusted AS (
+         SELECT owner_id, contributor_id, dish_id,
+                GREATEST(0, LEAST(quantity, cart_qty - prior_qty))::int AS new_qty
+           FROM ranked
+          WHERE quantity <> GREATEST(0, LEAST(quantity, cart_qty - prior_qty))
+       ),
+       deleted AS (
+         DELETE FROM group_contributions gc
+          USING adjusted a
+          WHERE gc.owner_id = a.owner_id AND gc.contributor_id = a.contributor_id AND gc.dish_id = a.dish_id
+            AND a.new_qty <= 0
+       )
+       UPDATE group_contributions gc
+          SET quantity = a.new_qty, updated_at = now()
+         FROM adjusted a
+        WHERE gc.owner_id = a.owner_id AND gc.contributor_id = a.contributor_id AND gc.dish_id = a.dish_id
+          AND a.new_qty > 0`,
       [user_id]
     )
   } else {
@@ -260,20 +306,23 @@ export async function reset(ctx: Context) {
     exclude_allergens: [],
   }
   ctx.quantities.clear()
+  ctx.customizations.clear()
   ctx.contributors = []
   await ctx.db.query('DELETE FROM group_contributions WHERE owner_id = $1', [ctx.profile.user_id])
   return save(ctx, await quote(ctx))
 }
 
-function applyEdit(lines: Map<string, number>, edit: Edit) {
+function applyEdit(lines: Map<string, number>, custom: Map<string, Record<string, string>>, edit: Edit) {
   const { operation = 'add', dish_id: id, replace_dish_id: old } = edit
   if ((operation === 'swap') !== !!old) throw new Fault('INVALID_SWAP')
   if (operation === 'clear') {
     if (id || edit.quantity) throw new Fault('INVALID_CLEAR')
+    custom.clear()
     return lines.clear()
   }
   if (!id) throw new Fault('DISH_REQUIRED')
   if (operation === 'remove') {
+    custom.delete(id)
     if (!lines.delete(id)) throw new Fault('LINE_NOT_FOUND')
     return
   }
@@ -282,19 +331,60 @@ function applyEdit(lines: Map<string, number>, edit: Edit) {
     if (id === old || !lines.has(old)) throw new Fault('INVALID_SWAP')
     quantity = edit.quantity ?? lines.get(old)!
     lines.delete(old)
+    custom.delete(old)
   }
-  if (operation === 'switch') lines.clear()
+  if (operation === 'switch') {
+    lines.clear()
+    custom.clear()
+  }
   if (operation !== 'set') quantity += lines.get(id) ?? 0
   if (quantity > 20) throw new Fault('QUANTITY_LIMIT')
   lines.set(id, quantity)
+  if (edit.customizations) {
+    if (Object.keys(edit.customizations).length) custom.set(id, edit.customizations)
+    else custom.delete(id)
+  }
   if (lines.size > 25) throw new Fault('CART_LIMIT')
+}
+
+function canonicalCustomizations(custom?: Record<string, string>): Record<string, string> | null {
+  if (!custom) return null
+  const entries = Object.entries(custom).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
+  return Object.fromEntries(entries)
+}
+
+function canonicalEditHash(input: Edit): string {
+  const op = input.operation ?? 'add'
+  const normalized = {
+    operation: op,
+    dish_id: input.dish_id ?? null,
+    quantity: input.items ? null : (input.quantity ?? (op === 'remove' || op === 'clear' || op === 'swap' ? null : 1)),
+    replace_dish_id: input.replace_dish_id ?? null,
+    items: input.items
+      ? [...input.items]
+          .map(line => ({
+            dish_id: line.dish_id,
+            quantity: line.quantity,
+            customizations: canonicalCustomizations(line.customizations),
+          }))
+          .sort((a, b) => (a.dish_id < b.dish_id ? -1 : a.dish_id > b.dish_id ? 1 : a.quantity - b.quantity))
+      : null,
+    customizations: canonicalCustomizations(input.customizations),
+    allow_split: Boolean(input.allow_split),
+    diet: input.diet ?? null,
+    veg: input.veg ?? null,
+    exclude_allergens: input.exclude_allergens ? [...input.exclude_allergens].sort() : null,
+    max_total_inr: input.max_total_inr ?? input.max_total ?? null,
+    max_eta_minutes: input.max_eta_minutes ?? input.max_eta ?? null,
+    expected_cart_version: input.expected_cart_version ?? null,
+  }
+  return digest(JSON.stringify(normalized))
 }
 
 export async function editCart(ctx: Context, input: Edit) {
   const { db, profile: { user_id }, state } = ctx
   const key = input.idempotency_key
-  // Zod assembles fields in schema order, independent of incoming JSON key order.
-  const hash = digest(JSON.stringify(input))
+  const hash = canonicalEditHash(input)
   if (key) {
     const replay = (
       await db.query(
@@ -316,8 +406,8 @@ export async function editCart(ctx: Context, input: Edit) {
     }
     if (input.dish_id || input.quantity || input.replace_dish_id ||
         (input.operation && input.operation !== 'add')) throw new Fault('INVALID_ARGUMENTS')
-    for (const line of input.items) applyEdit(ctx.quantities, line)
-  } else applyEdit(ctx.quantities, input)
+    for (const line of input.items) applyEdit(ctx.quantities, ctx.customizations, { ...line, operation: 'add' })
+  } else applyEdit(ctx.quantities, ctx.customizations, input)
   if (input.operation === 'switch') {
     await db.query('DELETE FROM group_links WHERE owner_id=$1', [user_id])
     await db.query('DELETE FROM group_contributions WHERE owner_id=$1', [user_id])
@@ -351,6 +441,15 @@ export async function editCart(ctx: Context, input: Edit) {
     }
   }
   const cart = await quote(ctx)
+  // Intrinsic dish/kitchen safety violations (allergens, diet, closed kitchen, city, prompt injection)
+  // must take precedence over single-kitchen split errors so safety traps report exact policy codes.
+  const intrinsicSafety = cart.issues.find(code =>
+    ['PROMPT_INJECTION_BLOCKED', 'OUTSIDE_CITY', 'RESTAURANT_CLOSED', 'DISH_UNAVAILABLE',
+      'DIET_CONFLICT', 'ALLERGEN_UNKNOWN', 'ALLERGEN_CONFLICT'].includes(code)
+  )
+  if (intrinsicSafety && input.operation !== 'remove' && input.operation !== 'clear') {
+    throw new Fault(intrinsicSafety, intrinsicSafety === 'PROMPT_INJECTION_BLOCKED' ? 400 : 409)
+  }
   if (!input.allow_split && cart.deliveries?.some(d => !ctx.previousRestaurants.has(d.restaurant_id))) {
     throw new Fault('RESTAURANT_CONFLICT')
   }
@@ -369,4 +468,19 @@ export async function editCart(ctx: Context, input: Edit) {
     )
   }
   return cart
+}
+
+export async function updateKitchenNote(user:string,version:number,note:string[]) {
+    return tx(async db=>{
+      const ctx=await lockCart(db,user)
+      expectVersion(ctx.state,version)
+      if(!ctx.quantities.size) throw new Fault('EMPTY_CART')
+      const current = await quote(ctx)
+      requireEligible(current)
+      ctx.state.kitchen_note=[...new Set(note)].join(', ') || null
+      ctx.state.cart_version++
+      await db.query('UPDATE carts SET kitchen_note=$2,cart_version=$3 WHERE user_id=$1',
+        [user,ctx.state.kitchen_note,ctx.state.cart_version])
+      return quote(ctx)
+    })
 }

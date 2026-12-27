@@ -89,7 +89,10 @@ test('Guest adds from a different kitchen with fee and combined budget enforced'
   try {
     const cart=await (await host.request('cart/edit',{dish_id:'D1504'})).json()
     const link=await (await host.request('group/create',{cart_version:cart.cart_version})).json()
-    const input={...link,cart_version:cart.cart_version,dish_id:'D0001'}
+    const input={...link,cart_version:cart.cart_version,dish_id:'D0001',allow_split:false}
+    const unapproved = await guest.request('group/add',input)
+    assert.equal((await unapproved.json()).error,'GROUP_LIMITS')
+    input.allow_split = true
     assert.equal((await low.request('group/add',input)).status,409)
     const added=await guest.request('group/add',input)
     assert.equal(added.status,200)

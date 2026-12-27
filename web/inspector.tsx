@@ -68,7 +68,7 @@ export function Inspector({ close, onUnauthorized }: { close: () => void; onUnau
     <Modal title="Safety & MCP Inspector" close={close}>
       <div className="stack inspector-body">
         <div className="spread">
-          <small>Server totals and your recent activity</small>
+          <small>Your session metrics and recent activity</small>
           <button type="button" className="mini-btn ghost" disabled={loading} onClick={() => void load()}>
             <RefreshCw size={13} /> Refresh
           </button>

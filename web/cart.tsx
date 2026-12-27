@@ -1,10 +1,10 @@
 import { useEffect, useState } from 'react'
 import { Clock3, Minus, Plus, ShieldCheck, ShoppingBag, Trash2, UsersRound, Wallet } from 'lucide-react'
-import { ALLERGEN_LABELS, HIGH_VALUE_THRESHOLD_PAISE } from '../src/policy-constants.ts'
+import { HIGH_VALUE_THRESHOLD_PAISE } from '../src/policy-constants.ts'
 import { diets } from './account.tsx'
 import type { Ref } from 'react'
 import { ShareCart, type GroupActions } from './groups.tsx'
-import { api, explain, amount, label, RequestError, rupees, type Cart, type GroupChangeNotice, type GroupSummary, type PaymentMethod, type Pending, type Profile, type Turn } from './api.ts'
+import { allergenName, api, explain, amount, label, RequestError, rupees, type Cart, type GroupChangeNotice, type GroupSummary, type PaymentMethod, type Pending, type Profile, type Turn } from './api.ts'
 
 function KitchenRequest({cart,refresh,busy,onUnauthorized}:{cart:Cart,refresh:()=>Promise<void>,busy:boolean,onUnauthorized?:()=>void}){
   const [note,setNote]=useState(cart.kitchen_note?.split(', ')??[])
@@ -30,8 +30,6 @@ function KitchenRequest({cart,refresh,busy,onUnauthorized}:{cart:Cart,refresh:()
     {error&&<p role="alert">{error}</p>}
   </details>
 }
-
-const allergenName = (code: string) => ALLERGEN_LABELS[code] ?? label(code)
 
 export const count = (cart: Cart) => cart.items.reduce((sum, item) => sum + item.quantity, 0)
 export type Edit = (dishId?: string, quantity?: number) => void
@@ -229,7 +227,7 @@ export function Review({
   const budgetPct = cart ? Math.min(100, Math.round((cart.total_paise / Math.max(1, cart.max_total * 100)) * 100)) : 0
   return <section className={'review stack ' + (second ? 'second' : '')} aria-label="Review">
     <div className="spread">
-      <h3>{cancellation ? 'Cancel this order?' : second ? 'One more confirmation' : 'Review your order'}</h3>
+      <h2>{cancellation ? 'Cancel this order?' : second ? 'One more confirmation' : 'Review your order'}</h2>
       {high && <b>{second ? '2' : '1'} of 2</b>}
     </div>
     {cancellation && order && <p>{order.restaurant_name} · #{order.order_id.slice(0, 8)} · {amount(order.total_paise)}</p>}
@@ -257,15 +255,14 @@ export function Review({
       </div>
       <Bill cart={cart} />
       {onPaymentMethod && (
-        <div className="review-payment stack compact" role="radiogroup" aria-label="Payment method">
+        <div className="review-payment stack compact" role="group" aria-label="Payment method">
           <small><Wallet size={13} className="inline-icon" /> Payment method</small>
           <div className="payment-segment">
             {PAYMENT_LABELS.map(opt => (
               <button
                 key={opt.value}
                 type="button"
-                role="radio"
-                aria-checked={paymentMethod === opt.value}
+                aria-pressed={paymentMethod === opt.value}
                 className={'pay-option' + (paymentMethod === opt.value ? ' active' : '')}
                 disabled={busy}
                 onClick={() => onPaymentMethod(opt.value)}

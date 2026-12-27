@@ -16,6 +16,7 @@ delete process.env.PUBLIC_ORIGIN
 Object.assign(process.env, {
   NODE_ENV: 'development', TWIGGY_DEMO_DB: '1', TWIGGY_DATASET: 'official',
   TRUST_PROXY: '1', GENIE_PROVIDER: 'offline',
+  MCP_ALLOW_LOCAL_INSPECTOR: '0', PG_POOL_MAX: '8',
 })
 
 const bundled = join(process.env.APPDATA ?? '', 'npm/node_modules/cloudflared/bin/cloudflared.exe')
@@ -39,14 +40,27 @@ if (!address || typeof address === 'string') throw Error('Unable to reserve the 
 process.env.PORT = String(address.port)
 
 let tunnel: ChildProcess | undefined
-function stop(code: number): never {
+let running: { [Symbol.asyncDispose](): Promise<void> } | undefined
+let closePool: (() => Promise<void>) | undefined
+let stopping = false
+async function stop(code: number): Promise<never> {
+  if (stopping) process.exit(code)
+  stopping = true
   tunnel?.kill()
-  server.close()
-  server.closeAllConnections()
+  try {
+    if (running) await running[Symbol.asyncDispose]()
+    else {
+      server.close()
+      server.closeAllConnections()
+    }
+  } catch { /* ignore shutdown errors */ }
+  try {
+    await closePool?.()
+  } catch { /* ignore pool shutdown errors */ }
   process.exit(code)
 }
-process.once('SIGINT', () => stop(0))
-process.once('SIGTERM', () => stop(0))
+process.once('SIGINT', () => void stop(0))
+process.once('SIGTERM', () => void stop(0))
 process.once('exit', () => tunnel?.kill())
 
 try {
@@ -75,9 +89,13 @@ try {
     }
   })
   process.env.PUBLIC_ORIGIN = origin
-  const { startServer } = await import('../src/server.ts')
+  const [{ startServer }, { pool }] = await Promise.all([
+    import('../src/server.ts'),
+    import('../src/db.ts'),
+  ])
+  closePool = () => pool.end()
   server.off('request', starting)
-  await startServer(server)
+  running = await startServer(server)
   console.log('Waiting for public DNS and HTTPS. Press Ctrl+C to stop.')
   const deadline = Date.now() + 120_000
   for (;;) {

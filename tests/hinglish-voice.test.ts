@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { textConsent } from '../src/genie/consent.ts'
-import { hasDevanagari, transliterateDevanagari } from '../src/genie/devanagari.ts'
-import { commandFor, replyInHinglish, usesHinglish } from '../src/genie/hinglish.ts'
+import { hasDevanagari, transliterateDevanagari } from '../src/shared/devanagari.ts'
+import { commandFor, replyInHinglish, usesHinglish } from '../src/shared/hinglish.ts'
 import { parseList } from '../src/genie/meal-list.ts'
 import { readRequest } from '../src/genie/planner.ts'
 

@@ -4,7 +4,7 @@ Order simulated meals from Genie or an MCP client. Both use the same eight comme
 
 [Run locally](#run-locally) · [Test logins](#test-logins--quick-start-profiles) · [Feature status](#feature-status) · [Get a test token](#mcp-contract) · [Evaluation](#m6-evaluation-official-dataset) · [AI usage log](#ai-usage-log) · [Walkthrough](docs/WALKTHROUGH.md) · [Architecture](ARCHITECTURE.md)
 
-> **Verified 27 December 2026 (`npm run verify`)** — `typecheck` pass, `39/39` unit tests, production build pass, `3/3` official catalog checks, `71/71` synthetic PostgreSQL integration tests (also green in GitHub Actions CI), `53/53` official PostgreSQL integration tests, **34/40 strict task successes (34/34 feasible, 40/40 automated handling, 0 constraint violations, 6/6 multi-turn recovery, 14/14 supplemental)**, and **18/18 adversarial red-team checks (0 bypasses)**. See [Configuration](.env.example) for environment variables.
+> **Verified 27 December 2026 (Phases 1–6 hardening)** — `typecheck` pass, `check-boundaries` pass (84 files), `45/45` unit tests, production build pass, `3/3` official catalog checks, `82/82` synthetic PostgreSQL integration tests, `58/58` official PostgreSQL integration tests, **34/40 strict task successes (34/34 feasible, 40/40 automated handling, 0 constraint violations, 6/6 multi-turn recovery, 14/14 supplemental, 84.28 ms avg agent latency)**, **18/18 adversarial red-team checks (0 bypasses)**, proxy check + 5 live Playwright E2E checks (`browser`, `delivery`, `meal`, `voice`, `voice --list`), and **0 high/critical `npm audit` vulnerabilities**. See [Configuration](.env.example) for environment variables.
 
 ![Genie workspace with meal suggestions, a live cart and profile limits](docs/workspace.png)
 
@@ -39,7 +39,7 @@ No shared hardcoded password is needed — every tester gets an isolated user ac
 
 | Area | Requirement | Status | Implementation & verification |
 | --- | --- | --- | --- |
-| **M1** | Auth & per-user profile (diet, allergens, address, budget) | Complete | `scrypt` auth, HttpOnly `SameSite=Strict` cookies, CSRF, `policy_version` quote invalidation, `POST /api/eval/token` (`accounts.test.ts`, `web-auth.test.ts`). |
+| **M1** | Auth & per-user profile (diet, allergens, address, budget) | Complete | `scrypt` auth, HttpOnly `SameSite=Lax` cookies, CSRF, `policy_version` quote invalidation, `POST /api/eval/token` (`accounts.test.ts`, `web-auth.test.ts`). |
 | **M2** | Commerce API, ETA, closed kitchens, 5-stage simulator | Complete | Filters, Haversine ETA, closed-restaurant denials, `PLACED → ACCEPTED → PREPARING → OUT_FOR_DELIVERY → DELIVERED` 15x simulator, full REST parity (`commerce.test.ts`, `test:official`). |
 | **M3** | Remote Streamable HTTP `/mcp` with 8 typed tools | Complete | Exact 8 tools (`search_restaurants`, `get_menu`, `add_to_cart`, `view_cart`, `preview_order`, `place_order`, `track_order`, `cancel_order`), Zod schemas, OAuth 2.1 + PKCE, MCP Inspector verified (`mcp.test.ts`). |
 | **M4** | Genie natural-language multi-turn agent | Complete | Multi-turn edits (`"make it two"`, `"swap the paneer for something less spicy"`), 1 clarifying question on ambiguity, always previews and waits for explicit approval (`genie.integration.ts`, `hybrid.integration.ts`). |
@@ -49,7 +49,7 @@ No shared hardcoded password is needed — every tester gets an isolated user ac
 | **G2** | Preference memory from past orders | Complete | Delivered-order `"order my usual"` chip and kitchen-specific memory (`src/genie/state.ts`). |
 | **G3** | Live order tracking pushed into chat | Complete | PostgreSQL `LISTEN/NOTIFY` realtime bus + `/api/orders/events` SSE with automatic polling fallback (`web/orders.tsx`). |
 | **Bonus** | Voice ordering (EN / Hinglish / Hindi) | Complete | Hands-free voice panel with `EN / Hinglish` (`en-IN`) ↔ `हिन्दी` (`hi-IN`) toggle, bilingual TTS, waveform, and action-bound voice approvals (`web/voice.tsx`, `scripts/voice-check.ts`). |
-| **Bonus** | Hinglish & Devanagari support | Complete | Devanagari transliteration (`src/genie/devanagari.ts`), spoken Hindi budgets/durations/allergens/swaps/ordinals, and Hinglish replies (`hinglish-voice.test.ts`). |
+| **Bonus** | Hinglish & Devanagari support | Complete | Devanagari transliteration (`src/shared/devanagari.ts`), spoken Hindi budgets/durations/allergens/swaps/ordinals, and Hinglish replies (`hinglish-voice.test.ts`). |
 | **Bonus** | Group orders via shared link | Complete | 30-minute revocable invite links, real-time SSE guest attribution, itemized bill split, dynamic contributor allergen/diet enforcement (`sharing.integration.ts`). |
 | **Bonus** | Time-of-day & weather suggestions | Complete | IST meal-slot + city weather context service with deterministic fallback (`GET /api/context`, `src/genie/context.ts`). |
 | **Product** | Browse, For you, Lunch Club, Meal Planner, My Food, Order Help, Inspector | Complete | Full visual kitchen browser, multi-kitchen Lunch Club basket optimizer, weekly plans, monthly CSV statements, delivery photos/feedback, expandable Order History receipts, Safety & MCP Inspector (`meal-check.ts`, `delivery-check.ts`). |
@@ -105,7 +105,7 @@ npx --yes @modelcontextprotocol/inspector@2.20.0 --cli http://127.0.0.1:4317/mcp
 | `get_menu` | `{"restaurant_id":"R001"}` shows a profile-filtered menu. Use returned IDs and follow `next_cursor` when present. |
 | `view_cart` | `{}` returns items, cart version, fees, total, ETA and eligibility. |
 | `add_to_cart` | `{"dish_id":"D0001","quantity":1,"max_total":500}` adds an eligible item. Persist tighter exclusions and ETA on the edit. Search filters alone do not change the cart. |
-| `preview_order` | `{}` returns the current quote, `confirmation_id`, expiry and the second-approval flag. Show the quote to the user. |
+| `preview_order` | `{}` returns the current quote, `confirmation_id`, expiry and the second-approval flag. Show the quote and simulated payment method to the user. Changing payment requires a fresh review. |
 | `place_order` | After approval, send `{"confirmation_id":"<from preview>"}` with the second ID when required. Returns one receipt per kitchen. |
 | `track_order` | `{"order_id":"<from placement>"}` returns the current stage and event history. |
 | `cancel_order` | After the user agrees, pass the order ID while the status is `PLACED` or `ACCEPTED`. |
@@ -113,7 +113,7 @@ npx --yes @modelcontextprotocol/inspector@2.20.0 --cli http://127.0.0.1:4317/mcp
 The sample IDs illustrate the format. D0001 costs ₹363 delivered at R001 and exceeds the example ₹300 search cap. Use an actual search result to carry that request through checkout.
 
 - A quote binds the user, channel, cart revision, address, policy and total. It expires after five minutes. Retries within that window return the existing receipt. After expiry use `track_order`. Changed carts need a fresh quote and approval.
-- **Above ₹2,000**, obtain a second approval. Call `preview_order` again with `{"acknowledge_confirmation_id":"<first ID>","acknowledge_high_value":true}`. Pass both `confirmation_id` and `high_value_confirmation_id` to `place_order`. External hosts must collect human consent. Genie checks two distinct review IDs itself.
+- **Above ₹2,000**, obtain a second approval. Call `preview_order` again with `{"acknowledge_confirmation_id":"<first ID>","acknowledge_high_value":true}`. Pass both `confirmation_id` and `high_value_confirmation_id` to `place_order`. External hosts must collect human consent. Genie checks two distinct user approvals and obtains the same second token internally. Browser REST, Genie and external MCP quotes cannot be interchanged.
 - A batch accepts up to 25 `items` with dish IDs and quantities plus the current `expected_cart_version`. One invalid line rejects the batch. Edits support `add`, `set`, `remove`, `swap`, `switch` and `clear`. Use `allow_split:true` to keep items from different restaurants. Each restaurant adds ₹20. Track each ID in `additional_orders` independently.
 - The simulator advances through `PLACED → ACCEPTED → PREPARING → OUT_FOR_DELIVERY → DELIVERED`. Each transition takes one second per quoted ETA minute. Actual ETA is preparation time plus travel at 24 km/h, rounded up from the restaurant and address coordinates.
 
@@ -136,7 +136,7 @@ Commerce checks the saved profile, additional exclusions, budget including fees,
 
 ### Optional models
 
-Use private server environment variables. See [the example configuration](.env.example). Hosted modes can share user text and selected context with providers. Set `GENIE_MAX_HOSTED_CALLS` between 1 and 1000 for hosted inference. This per-process quota resets at the configured fixed interval in production. It is separate from provider billing controls.
+Use private server environment variables. See [the example configuration](.env.example). Hosted modes can share user text and selected context with providers. Set `GENIE_MAX_HOSTED_CALLS` between 1 and 1000 for hosted inference. PostgreSQL checks both a shared allowance and a per-user allowance in one transaction for each hosted call. Chat and vision use separate counters. Isolated evaluations use a process-local quota. It is separate from provider billing controls.
 
 - `offline` runs the deterministic planner. `local-ranker` and `local-tools` use a local Qwen model. See [model setup](docs/EVAL_PLAN.md).
 - `nvidia-hybrid` uses `NVIDIA_API_KEY` for structured intent interpretation, constrained ranking and list extraction. The former `nvidia-chat` setting now routes here. The model cannot invent a dish, modify quantities or approve a quote. `nvidia` uses constrained tool selection. Try `npm run eval:hybrid` or `npm run eval:nvidia` with a call budget suitable for an evaluation.
@@ -172,8 +172,8 @@ The fresh **27 December 2026** `npm run verify` run (and the saved [26 December 
 | Detected constraint violations | 0/40 |
 | Reviews / simulated placements | 17 / 5 |
 | Agent MCP calls / mean per intent | 147 / 3.675 |
-| Harness latency, mean / median / p95 | 252.65 / 218 / 397 ms |
-| Agent latency excluding audit, mean / median / p95 | 163.65 / 140 / 230 ms |
+| Harness latency, mean / median / p95 | 137.3 / 120 / 258 ms |
+| Agent latency excluding audit, mean / median / p95 | 84.28 / 77 / 140 ms |
 | Model calls / inference fees | 0 / $0 |
 | Separate recovery replays / supplemental checks | 6/6 and 14/14 |
 
@@ -215,7 +215,7 @@ These saved runs used the same 40 requests. Timings include audits and depend on
 | [NVIDIA constrained tools](docs/nvidia-summary.json) | 34/40 | 0 | 3.675 | 3,335.93 ms | 85 | Unknown |
 | [NVIDIA hybrid](docs/nvidia-hybrid-summary.json) | 34/40 | 0 | 3.675 | 2,381.95 ms | 48 | Unknown |
 
-The [historical free-form NVIDIA run](docs/nvidia-chat-summary.json) scored 14/40 strict and recorded a misleading price claim on #5. It treated a group budget as a unit price. The hybrid path keeps quantity, price, restaurant matching and cart edits in code. See [the walkthrough](docs/WALKTHROUGH.md) for a second example involving a missing dish.
+Note: the saved [NVIDIA constrained tools](docs/nvidia-summary.json) run passed 40/40 handling, 0 violations, and 14/14 supplemental checks, while resolving 5/6 recovery replays (`#29` failed). The [historical free-form NVIDIA run](docs/nvidia-chat-summary.json) scored 14/40 strict (2/40 handling, 0/6 recovery, 1 main-40 violation, and 3 supplemental violations), including a misleading price claim on #5 where it treated a group budget as a unit price. The hybrid path keeps quantity, price, restaurant matching and cart edits in code. See [the walkthrough](docs/WALKTHROUGH.md) for a second example involving a missing dish.
 
 The [separate adversarial suite](docs/redteam-summary.json) recorded 18/18 passes, including an actual injected restaurant, missing allergen metadata, stale confirmations, two-user isolation and ten simultaneous placement attempts. These are automated checks. Private judge tasks and physical microphone quality have not been measured.
 
@@ -230,6 +230,10 @@ Wait for the public readiness check, then copy the printed web and MCP URLs. Use
 ### Container deployment
 
 Build with `docker build -t twiggy-genie .`. Use a persistent PostgreSQL database and one running app replica behind an HTTPS proxy that preserves Host, forwards client IP and streams responses without buffering. Set `PUBLIC_ORIGIN` to the canonical HTTPS origin, `TRUST_PROXY` to the trusted hop count, and `DATABASE_URL` to a TLS-verified PostgreSQL URL. Set `DATABASE_CA_CERT` if the database uses a private CA.
+
+For production, set independent random `OAUTH_CSRF_SECRET` and `GENIE_STATE_KEY` secrets of at least 32 characters and keep them stable across restarts. With a transaction pooler, mark the pooled URL with `pgbouncer=true` or `pool_mode=transaction` and supply `DATABASE_DIRECT_URL` for the same database. The default production settings use up to eight commerce connections, six chat locks and one listener. Reserve extra connections for administration. Keep a single replica while login limits, SSE caps and metrics are process-local.
+
+Fly and Render use `node src/setup.ts --deploy`. This applies pending migrations, checks readiness and seeds a fresh database from the private mounted archive. An unseeded database without the archive stops deployment with setup instructions. If the release job cannot access the archive, seed the same database first from a trusted environment.
 
 Run the image once with command `node src/setup.ts` and the official ZIP mounted read-only at `TWIGGY_OFFICIAL_ZIP`. Then start the default command with the same database and origin. The server no longer needs the ZIP. Check `GET /ready` with the public Host header. The simulator and event bus require a continuous process. For a separate local demo set `TWIGGY_DEMO_DB=1` during both setup and start.
 

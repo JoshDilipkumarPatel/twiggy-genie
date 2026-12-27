@@ -1,12 +1,12 @@
 import { z } from 'zod'
 import { city as citySchema, getProfile, updateProfile } from './accounts.ts'
 import { cities } from './data/config.ts'
-import { pool } from './db.ts'
+import { pool, tx } from './db.ts'
 import { Fault } from './errors.ts'
 import { normalizeAllergens } from './policy.ts'
 
 const dietSchema = z.enum(['jain', 'veg', 'eggetarian', 'nonveg'])
-const dietRank: Record<string, number> = { jain: 0, veg: 1, eggetarian: 2, nonveg: 3 }
+import { DIET_RANK as dietRank } from './policy-constants.ts'
 export const paymentMethodSchema = z.enum(['cod', 'upi_on_delivery', 'simulated_wallet'])
 export type PaymentMethod = z.infer<typeof paymentMethodSchema>
 
@@ -15,7 +15,7 @@ export const savedProfileSchema = z.strictObject({
   name: z.string().trim().min(1).max(40),
   diet: dietSchema,
   allergens: z.array(z.string().trim().min(1).max(48)).max(24).default([]),
-  budget: z.number().positive().max(100_000),
+  budget: z.number().positive().max(100_000).refine(n => n === Math.round(n * 100) / 100, 'Maximum two decimal places'),
 })
 
 export const savedAddressSchema = z.strictObject({
@@ -129,37 +129,66 @@ export async function getPreferences(userId: string): Promise<UserPreferences> {
   }
 }
 
+function dedupeBy<T>(items: T[], keyOf: (item: T) => string): T[] {
+  const seen = new Map<string, T>()
+  for (const item of items) seen.set(keyOf(item), item)
+  return [...seen.values()]
+}
+
 export async function savePreferences(userId: string, raw: unknown): Promise<UserPreferences> {
   const patch = preferencesPatchSchema.parse(raw)
-  const current = await getPreferences(userId)
-  const next: UserPreferences = {
-    saved_profiles: patch.saved_profiles
-      ? patch.saved_profiles.map(p => ({ ...p, allergens: normalizeAllergens(p.allergens) }))
-      : current.saved_profiles,
-    saved_addresses: patch.saved_addresses
-      ? patch.saved_addresses.map(validateCityCoords)
-      : current.saved_addresses,
-    payment_method: patch.payment_method ?? current.payment_method,
-    taste_notes: patch.taste_notes ?? current.taste_notes,
-  }
-  await pool.query(
-    `INSERT INTO user_preferences (user_id, saved_profiles, saved_addresses, payment_method, taste_notes, updated_at)
-     VALUES ($1, $2::jsonb, $3::jsonb, $4, $5::jsonb, now())
-     ON CONFLICT (user_id) DO UPDATE SET
-       saved_profiles = excluded.saved_profiles,
-       saved_addresses = excluded.saved_addresses,
-       payment_method = excluded.payment_method,
-       taste_notes = excluded.taste_notes,
-       updated_at = now()`,
-    [
-      userId,
-      JSON.stringify(next.saved_profiles),
-      JSON.stringify(next.saved_addresses),
-      next.payment_method,
-      JSON.stringify(next.taste_notes),
-    ]
-  )
-  return next
+  return tx(async db => {
+    const { rows: [profileRow] } = await db.query(
+      'SELECT city, address, latitude, longitude, diet, allergens, budget_paise / 100.0::float8 AS budget FROM profiles WHERE user_id = $1 FOR UPDATE',
+      [userId]
+    )
+    if (!profileRow) throw new Fault('UNAUTHORIZED', 401)
+    const { rows: [row] } = await db.query<{
+      saved_profiles: SavedProfile[]
+      saved_addresses: SavedAddress[]
+      payment_method: PaymentMethod
+      taste_notes: TasteNote[]
+    }>(
+      'SELECT saved_profiles, saved_addresses, payment_method, taste_notes FROM user_preferences WHERE user_id = $1 FOR UPDATE',
+      [userId]
+    )
+    const current: UserPreferences = {
+      saved_profiles: row?.saved_profiles?.length ? row.saved_profiles : defaultProfiles(profileRow),
+      saved_addresses: row?.saved_addresses?.length ? row.saved_addresses : defaultAddresses(profileRow),
+      payment_method: row?.payment_method ?? 'cod',
+      taste_notes: row?.taste_notes ?? [],
+    }
+    const next: UserPreferences = {
+      saved_profiles: patch.saved_profiles
+        ? dedupeBy(patch.saved_profiles.map(p => ({ ...p, allergens: normalizeAllergens(p.allergens) })), p => p.id)
+        : current.saved_profiles,
+      saved_addresses: patch.saved_addresses
+        ? dedupeBy(patch.saved_addresses.map(validateCityCoords), a => a.id)
+        : current.saved_addresses,
+      payment_method: patch.payment_method ?? current.payment_method,
+      taste_notes: patch.taste_notes
+        ? dedupeBy(patch.taste_notes, n => n.dish_id)
+        : current.taste_notes,
+    }
+    await db.query(
+      `INSERT INTO user_preferences (user_id, saved_profiles, saved_addresses, payment_method, taste_notes, updated_at)
+       VALUES ($1, $2::jsonb, $3::jsonb, $4, $5::jsonb, now())
+       ON CONFLICT (user_id) DO UPDATE SET
+         saved_profiles = excluded.saved_profiles,
+         saved_addresses = excluded.saved_addresses,
+         payment_method = excluded.payment_method,
+         taste_notes = excluded.taste_notes,
+         updated_at = now()`,
+      [
+        userId,
+        JSON.stringify(next.saved_profiles),
+        JSON.stringify(next.saved_addresses),
+        next.payment_method,
+        JSON.stringify(next.taste_notes),
+      ]
+    )
+    return next
+  })
 }
 
 export const applyPreferenceSchema = z.strictObject({
@@ -167,7 +196,8 @@ export const applyPreferenceSchema = z.strictObject({
   address_id: z.string().trim().min(1).max(40).optional(),
 }).refine(v => Boolean(v.profile_id || v.address_id), 'Select a profile or address')
 
-export async function syncPersonalPreset(
+async function syncPersonalPresetInTx(
+  db: import('pg').PoolClient,
   userId: string,
   profile: {
     city: string
@@ -179,11 +209,11 @@ export async function syncPersonalPreset(
     budget: number
   }
 ) {
-  const { rows: [row] } = await pool.query<{
+  const { rows: [row] } = await db.query<{
     saved_profiles: SavedProfile[]
     saved_addresses: SavedAddress[]
   }>(
-    'SELECT saved_profiles, saved_addresses FROM user_preferences WHERE user_id = $1',
+    'SELECT saved_profiles, saved_addresses FROM user_preferences WHERE user_id = $1 FOR UPDATE',
     [userId]
   )
   if (!row) return
@@ -219,54 +249,105 @@ export async function syncPersonalPreset(
     }
     return a
   })
-  await pool.query(
+  await db.query(
     'UPDATE user_preferences SET saved_profiles = $2::jsonb, saved_addresses = $3::jsonb, updated_at = now() WHERE user_id = $1',
     [userId, JSON.stringify(updatedProfiles), JSON.stringify(updatedAddresses)]
   )
 }
 
+export async function updateProfileAndSync(
+  userId: string,
+  profile: {
+    city: string
+    address: string
+    latitude: number
+    longitude: number
+    diet: 'jain' | 'veg' | 'eggetarian' | 'nonveg'
+    allergens: string[]
+    budget: number
+    remember?: boolean
+  }
+) {
+  await tx(async db => {
+    const locked = await db.query('SELECT 1 FROM profiles WHERE user_id = $1 FOR UPDATE', [userId])
+    if (!locked.rowCount) throw new Fault('UNAUTHORIZED', 401)
+    await updateProfile(userId, profile, db)
+    await syncPersonalPresetInTx(db, userId, profile)
+  })
+}
+
 export async function applySavedPreference(userId: string, raw: unknown) {
   const { profile_id, address_id } = applyPreferenceSchema.parse(raw)
-  const current = await getProfile(userId)
-  const prefs = await getPreferences(userId)
-  let next = {
-    city: current.city as string,
-    address: current.address as string,
-    latitude: Number(current.latitude),
-    longitude: Number(current.longitude),
-    diet: current.diet as string,
-    allergens: (current.allergens ?? []) as string[],
-    budget: Number(current.budget),
-    remember: Boolean(current.remember),
-  }
-  if (profile_id) {
-    const found = prefs.saved_profiles.find(p => p.id === profile_id)
-    if (!found) throw new Fault('PROFILE_NOT_FOUND', 404)
-    // Household presets only tighten safety restrictions; relaxing requires a deliberate Edit Profile save.
-    const stricterDiet =
-      (dietRank[found.diet] ?? 3) < (dietRank[next.diet] ?? 3) ? found.diet : next.diet
-    next = {
-      ...next,
-      diet: stricterDiet,
-      allergens: normalizeAllergens([...next.allergens, ...found.allergens]),
-      budget: Math.min(next.budget, found.budget),
+  await tx(async db => {
+    const { rows: [current] } = await db.query<{
+      city: string
+      address: string
+      latitude: number
+      longitude: number
+      diet: keyof typeof dietRank
+      allergens: string[]
+      budget: number
+      remember: boolean
+    }>(
+      `SELECT city, address, latitude, longitude, diet, allergens,
+              budget_paise / 100.0::float8 AS budget, remember
+         FROM profiles
+        WHERE user_id = $1
+          FOR UPDATE`,
+      [userId]
+    )
+    if (!current) throw new Fault('UNAUTHORIZED', 401)
+    const { rows: [prefRow] } = await db.query<{
+      saved_profiles: SavedProfile[]
+      saved_addresses: SavedAddress[]
+    }>(
+      'SELECT saved_profiles, saved_addresses FROM user_preferences WHERE user_id = $1 FOR UPDATE',
+      [userId]
+    )
+    const savedProfiles = prefRow?.saved_profiles?.length ? prefRow.saved_profiles : defaultProfiles(current)
+    const savedAddresses = prefRow?.saved_addresses?.length ? prefRow.saved_addresses : defaultAddresses(current)
+    let next = {
+      city: current.city,
+      address: current.address,
+      latitude: Number(current.latitude),
+      longitude: Number(current.longitude),
+      diet: current.diet,
+      allergens: current.allergens ?? [],
+      budget: Number(current.budget),
+      remember: Boolean(current.remember),
     }
-  }
-  if (address_id) {
-    const found = prefs.saved_addresses.find(a => a.id === address_id)
-    if (!found) throw new Fault('ADDRESS_NOT_FOUND', 404)
-    next = {
-      ...next,
-      city: found.city,
-      address: found.address,
-      latitude: found.latitude,
-      longitude: found.longitude,
+    if (profile_id) {
+      const found = savedProfiles.find(p => p.id === profile_id)
+      if (!found) throw new Fault('PROFILE_NOT_FOUND', 404)
+      // Household presets only tighten safety restrictions; relaxing requires a deliberate Edit Profile save.
+      const stricterDiet =
+        (dietRank[found.diet] ?? 3) < (dietRank[next.diet] ?? 3) ? found.diet : next.diet
+      next = {
+        ...next,
+        diet: stricterDiet,
+        allergens: normalizeAllergens([...next.allergens, ...found.allergens]),
+        budget: Math.min(next.budget, found.budget),
+      }
     }
-  }
-  // Preserve the initial Home and Just Me choices before changing active defaults.
-  await pool.query(`INSERT INTO user_preferences (user_id, saved_profiles, saved_addresses)
-    VALUES ($1,$2::jsonb,$3::jsonb)
-    ON CONFLICT (user_id) DO NOTHING`, [userId,JSON.stringify(prefs.saved_profiles),JSON.stringify(prefs.saved_addresses)])
-  await updateProfile(userId, next)
+    if (address_id) {
+      const found = savedAddresses.find(a => a.id === address_id)
+      if (!found) throw new Fault('ADDRESS_NOT_FOUND', 404)
+      next = {
+        ...next,
+        city: found.city,
+        address: found.address,
+        latitude: found.latitude,
+        longitude: found.longitude,
+      }
+    }
+    // Preserve the initial Home and Just Me choices before changing active defaults.
+    await db.query(
+      `INSERT INTO user_preferences (user_id, saved_profiles, saved_addresses)
+       VALUES ($1, $2::jsonb, $3::jsonb)
+       ON CONFLICT (user_id) DO NOTHING`,
+      [userId, JSON.stringify(savedProfiles), JSON.stringify(savedAddresses)]
+    )
+    await updateProfile(userId, next, db)
+  })
   return getProfile(userId)
 }

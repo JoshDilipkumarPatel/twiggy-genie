@@ -15,8 +15,11 @@ export async function databaseReady(db:Pool | PoolClient) {
         AND (SELECT count(*) FROM dishes) = 3000
         AND NOT EXISTS (SELECT unnest($2::text[]) EXCEPT SELECT name FROM migrations)
         AND NOT EXISTS (
-          SELECT c.kitchen_note,o.kitchen_note,s.preferences,f.credit_paise,p.photo
-          FROM carts c, orders o, meal_settings s, meal_feedback f, delivery_photos p
+          SELECT c.kitchen_note,o.kitchen_note,s.preferences,f.credit_paise,p.photo,
+                 q.used, q.window_start, a.last_used_at, ci.customizations, oi.customizations,
+                 o.payment_method,o.payment_status,o.paid_at,o.delivered_wall_at
+          FROM carts c, orders o, meal_settings s, meal_feedback f, delivery_photos p,
+               hosted_quota q, oauth_clients a, cart_items ci, order_items oi
           WHERE false
         )`, [catalogOrigin,requiredMigrations])
     return result.rowCount === 1

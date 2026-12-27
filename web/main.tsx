@@ -1,7 +1,7 @@
 import { CalendarDays, Heart, Wallet, Utensils, LifeBuoy } from 'lucide-react'
 import { Meals } from './meals.tsx'
 import './meals.css'
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { Component, useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
 import { createRoot } from 'react-dom/client'
 import { Assistants } from './assistants.tsx'
 import { Browse } from './browse.tsx'
@@ -81,6 +81,9 @@ function Workspace({
   const [connecting, setConnecting] = useState(false)
   const [inspecting, setInspecting] = useState(false)
   const [mobileCart, setMobileCart] = useState(false)
+  const mobileToggleRef = useRef<HTMLButtonElement>(null)
+  const mobileDrawerRef = useRef<HTMLDivElement>(null)
+  const wasMobileCartOpen = useRef(false)
   const [lastEventSpeech, setLastEventSpeech] = useState<{ id: number; text: string } | null>(null)
   const speechSeq = useRef(0)
 
@@ -110,6 +113,59 @@ function Workspace({
     setTab(next)
     setMobileCart(false)
   }, [])
+
+  useEffect(() => {
+    if (!mobileCart) {
+      if (wasMobileCartOpen.current) {
+        wasMobileCartOpen.current = false
+        mobileToggleRef.current?.focus()
+      }
+      return
+    }
+    wasMobileCartOpen.current = true
+    const drawer = mobileDrawerRef.current
+    if (!drawer) return
+    const focusables = () =>
+      Array.from(
+        drawer.querySelectorAll<HTMLElement>(
+          'button:not([disabled]), a[href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), summary, [tabindex]:not([tabindex="-1"])'
+        )
+      ).filter(el => el.offsetParent !== null)
+    const first = focusables()[0] ?? drawer
+    first.focus()
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault()
+        setMobileCart(false)
+        return
+      }
+      if (e.key !== 'Tab') return
+      const items = focusables()
+      if (!items.length) {
+        e.preventDefault()
+        drawer.focus()
+        return
+      }
+      const head = items[0]
+      const tail = items[items.length - 1]
+      if (e.shiftKey && (document.activeElement === head || !drawer.contains(document.activeElement))) {
+        e.preventDefault()
+        tail.focus()
+      } else if (!e.shiftKey && (document.activeElement === tail || !drawer.contains(document.activeElement))) {
+        e.preventDefault()
+        head.focus()
+      }
+    }
+    document.addEventListener('keydown', onKeyDown)
+    const wide = window.matchMedia('(min-width: 801px)')
+    if (wide.matches) setMobileCart(false)
+    const onResize = (e: MediaQueryListEvent) => { if (e.matches) setMobileCart(false) }
+    wide.addEventListener('change', onResize)
+    return () => {
+      document.removeEventListener('keydown', onKeyDown)
+      wide.removeEventListener('change', onResize)
+    }
+  }, [mobileCart])
 
   useEffect(()=>{
     function openDishSearch() {
@@ -141,12 +197,6 @@ function Workspace({
     void api<ContextSuggestion>('context').then(c => { if (active) setContext(c) }).catch(() => {})
     return () => { active = false }
   }, [profile.city, profile.diet, profile.budget])
-  useEffect(() => {
-    if (!mobileCart) return
-    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') setMobileCart(false) }
-    window.addEventListener('keydown', onKey)
-    return () => window.removeEventListener('keydown', onKey)
-  }, [mobileCart])
 
   async function send(turn: Turn): Promise<string | undefined> {
     if (busy) return
@@ -273,7 +323,16 @@ function Workspace({
     setBusy(true)
     setError('')
     try {
-      const nextCart = await api<Cart>(`orders/${orderId}/reorder`, {})
+      const path = 'orders/' + orderId + '/reorder'
+      const version = cart?.cart_version
+      let nextCart: Cart
+      try {
+        nextCart = await api<Cart>(path, { expected_cart_version: version })
+      } catch (error) {
+        if (!(error instanceof RequestError) || error.code !== 'RESTAURANT_CONFLICT' || version === undefined) throw error
+        if (!window.confirm('Keep your current items and add this restaurant as a separate delivery for ₹20 more?')) return
+        nextCart = await api<Cart>(path, { expected_cart_version: version, allow_split: true })
+      }
       setCart(nextCart)
       setState(await api<ChatState>('chat'))
       setTab('chat')
@@ -289,6 +348,8 @@ function Workspace({
 
   async function savePaymentMethod(method: PaymentMethod) {
     if (!prefs) return
+    if (busy) return
+    setBusy(true)
     const previous = prefs
     setPrefs({ ...prefs, payment_method: method })
     try {
@@ -296,7 +357,9 @@ function Workspace({
     } catch (cause) {
       setPrefs(previous)
       fail(cause)
-    }
+      return
+    } finally { setBusy(false) }
+    if (state.pending?.cart) await send({ text: 'review cart' })
   }
 
   async function saveFeedback(order: Order, sentiment: TasteNote['sentiment']) {
@@ -393,14 +456,15 @@ function Workspace({
     if (busy) return
     let active = true
     const sync = async () => {
+      const req = ++revision.current
       try {
         const [next, chat] = await Promise.all([api<Cart>('cart'), api<ChatState>('chat')])
-        if (active) {
+        if (active && req === revision.current) {
           setCart(next)
           setState(chat)
         }
       } catch (error) {
-        if (active) fail(error)
+        if (active && req === revision.current) fail(error)
       }
     }
     window.addEventListener('focus', sync)
@@ -449,34 +513,38 @@ function Workspace({
 
   return (
     <div className="app-shell">
+      <a href="#workspace-main" className="skip-link">Skip to main content</a>
       <aside className="rail">
         <Brand />
-        <div className="rail-caption">WORKSPACE</div>
-        <button title="Genie chat" className={tab === 'chat' ? 'nav active' : 'nav'} onClick={() => selectTab('chat')}>
-          <MessageCircle size={19} /> Genie chat
-        </button>
-        <button title="Browse" className={tab === 'browse' ? 'nav active' : 'nav'} onClick={() => { setBrowseRestaurant(null); setBrowseQuery(''); setBrowseQuerySeq(s => s + 1); selectTab('browse') }}>
-          <Store size={19} /> Browse
-        </button>
-        {mealTabs.map(({id,name,icon:Icon})=><button key={id} title={name} aria-label={name}
-          className={tab===id?'nav active':'nav'} onClick={()=>{setPlanSeed('');selectTab(id)}}>
-          <Icon size={19}/>{name}
-        </button>)}
-        <button title="Order history" className={tab === 'orders' ? 'nav active' : 'nav'} onClick={() => selectTab('orders')}>
-          <History size={19} /> Order history
-        </button>
-        <button className="nav" aria-label="Connect an assistant" title="Connect an assistant" onClick={() => { setMobileCart(false); setConnecting(true) }}>
-          <Plug size={19} /> Assistants
-        </button>
-        <button className="nav" aria-label="Safety and MCP Inspector" title="Safety & MCP Inspector" onClick={() => { setMobileCart(false); setInspecting(true) }}>
-          <ShieldCheck size={19} /> Inspector
-        </button>
+        <nav aria-label="Workspace" className="rail-nav">
+          <div className="rail-caption">WORKSPACE</div>
+          <button title="Genie chat" className={tab === 'chat' ? 'nav active' : 'nav'} aria-current={tab === 'chat' ? 'page' : undefined} onClick={() => selectTab('chat')}>
+            <MessageCircle size={19} /> Genie chat
+          </button>
+          <button title="Browse" className={tab === 'browse' ? 'nav active' : 'nav'} aria-current={tab === 'browse' ? 'page' : undefined} onClick={() => { setBrowseRestaurant(null); setBrowseQuery(''); setBrowseQuerySeq(s => s + 1); selectTab('browse') }}>
+            <Store size={19} /> Browse
+          </button>
+          {mealTabs.map(({id,name,icon:Icon})=><button key={id} title={name} aria-label={name} aria-current={tab===id?'page':undefined}
+            className={tab===id?'nav active':'nav'} onClick={()=>{setPlanSeed('');selectTab(id)}}>
+            <Icon size={19}/>{name}
+          </button>)}
+          <button title="Order history" className={tab === 'orders' ? 'nav active' : 'nav'} aria-current={tab === 'orders' ? 'page' : undefined} onClick={() => selectTab('orders')}>
+            <History size={19} /> Order history
+          </button>
+          <button className="nav" aria-label="Connect an assistant" title="Connect an assistant" onClick={() => { setMobileCart(false); setConnecting(true) }}>
+            <Plug size={19} /> Assistants
+          </button>
+          <button className="nav" aria-label="Safety and MCP Inspector" title="Safety & MCP Inspector" onClick={() => { setMobileCart(false); setInspecting(true) }}>
+            <ShieldCheck size={19} /> Inspector
+          </button>
+        </nav>
         <div className="rail-bottom">
           <span className="demo">
             <i /> Live guardrails active
           </span>
           <button
             className="account-button"
+            aria-label="My profile"
             title="My profile"
             onClick={() => {
               setMobileCart(false)
@@ -493,7 +561,7 @@ function Workspace({
         </div>
       </aside>
 
-      <section className="workspace">
+      <section className="workspace" id="workspace-main" tabIndex={-1}>
         <header className="workspace-header">
           <div className="header-title">
             <h1>{tab === 'orders' ? 'Your orders' : tab === 'browse' ? 'Open kitchens' : mealTabs.find(m=>m.id===tab)?.name ?? 'What’s on the menu?'}</h1>
@@ -504,7 +572,14 @@ function Workspace({
               onClick={()=>{setError('');setLocationNotice('');setSelectLocation(true)}}>
               <MapPin size={17}/><span>{profile.city}</span><ChevronDown size={15}/>
             </button>
-            <button className="mobile-toggle secondary" onClick={() => setMobileCart(v => !v)}>
+            <button
+              ref={mobileToggleRef}
+              type="button"
+              className="mobile-toggle secondary"
+              aria-expanded={mobileCart}
+              aria-controls="mobile-cart-drawer"
+              onClick={() => setMobileCart(v => !v)}
+            >
               <ShoppingBag size={18} /> Cart{totalItems > 0 ? ` (${totalItems})` : ''}
             </button>
           </div>
@@ -544,7 +619,7 @@ function Workspace({
             {error && <div className="error spread" role="alert"><p>{error}</p><button className="link" onClick={() => setError('')}>Dismiss</button></div>}
             {groupMessage && <p role="status" className="limits">{groupMessage}</p>}
             <div className="spread">
-              <h1>Order history</h1>
+              <h2>Order history</h2>
               <div className="orders-head-actions">
                 <small className="demo">
                   <i />
@@ -618,7 +693,7 @@ function Workspace({
                 key={state.pending.id}
                 pending={state.pending}
                 profile={profile}
-                paymentMethod={prefs?.payment_method ?? 'cod'}
+                paymentMethod={state.pending?.payment_method ?? prefs?.payment_method ?? 'cod'}
                 onPaymentMethod={m => void savePaymentMethod(m)}
                 busy={busy}
                 send={turn => void send(turn)}
@@ -642,7 +717,15 @@ function Workspace({
       </section>
 
       {mobileCart && <div className="basket-backdrop" aria-hidden="true" onClick={() => setMobileCart(false)} />}
-      <div className={'basket-wrap' + (mobileCart ? ' open' : '')}>
+      <div
+        id="mobile-cart-drawer"
+        ref={mobileDrawerRef}
+        tabIndex={mobileCart ? -1 : undefined}
+        className={'basket-wrap' + (mobileCart ? ' open' : '')}
+        role={mobileCart ? 'dialog' : undefined}
+        aria-modal={mobileCart ? 'true' : undefined}
+        aria-label={mobileCart ? 'Shopping cart' : undefined}
+      >
         <Basket
           groupRef={groupRef}
           groupSummary={groupSummary}
@@ -777,4 +860,21 @@ function App() {
   )
 }
 
-createRoot(document.getElementById('root')!).render(<App />)
+class ErrorBoundary extends Component<{ children: ReactNode }, { hasError: boolean }> {
+  state = { hasError: false }
+  static getDerivedStateFromError() { return { hasError: true } }
+  render() {
+    if (this.state.hasError) {
+      return (
+        <main className="loading">
+          <Brand />
+          <p role="alert">Something went wrong rendering this screen. Reload to continue safely — no order was placed.</p>
+          <button type="button" className="primary" onClick={() => location.reload()}>Reload Genie</button>
+        </main>
+      )
+    }
+    return this.props.children
+  }
+}
+
+createRoot(document.getElementById('root')!).render(<ErrorBoundary><App /></ErrorBoundary>)

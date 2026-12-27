@@ -1,3 +1,4 @@
+import { runtime } from './config.ts'
 import { createHash } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 import { deepStrictEqual, equal } from 'node:assert/strict'
@@ -6,13 +7,16 @@ import { paise } from './policy.ts'
 if (process.argv.includes('--test')) process.env.NODE_ENV = 'test'
 await import('./env.ts')
 const { databaseUrl, provision } = await import('./local-db.ts')
-if (process.env.NODE_ENV !== 'production' && !databaseUrl) await provision()
-const { pool, tx } = await import('./db.ts')
-const { requiredMigrations } = await import('./readiness.ts')
+if (!runtime.production && !databaseUrl) await provision()
+const { createMigrationClient, pool } = await import('./db.ts')
+const { requiredMigrations, databaseReady } = await import('./readiness.ts')
 const hash = (text: string) => createHash('sha256').update(text.replaceAll('\r\n','\n')).digest('hex')
 
 async function migrate() {
-  await tx(async client => {
+  const client = createMigrationClient()
+  await client.connect()
+  try {
+    await client.query('BEGIN')
     await client.query('SELECT pg_advisory_xact_lock(5642981)')
     await client.query('CREATE TABLE IF NOT EXISTS migrations(name text PRIMARY KEY, digest text NOT NULL)')
     for (const file of requiredMigrations) {
@@ -26,7 +30,13 @@ async function migrate() {
       await client.query('INSERT INTO migrations VALUES ($1,$2)', [file, hash(sql)])
       console.log('Applied', file)
     }
-  })
+    await client.query('COMMIT')
+  } catch (error) {
+    await client.query('ROLLBACK').catch(() => undefined)
+    throw error
+  } finally {
+    await client.end().catch(() => undefined)
+  }
 }
 
 async function seed() {
@@ -40,7 +50,10 @@ async function seed() {
       dishes:f.dishes.map(({price_inr,...rest})=>({...rest,price_paise:paise(price_inr),spice_score:null}))}
   })()
   const {digest,restaurants,dishes,intents}=data
-  await tx(async client=>{
+  const client = createMigrationClient()
+  await client.connect()
+  try {
+    await client.query('BEGIN')
     await client.query('SELECT pg_advisory_xact_lock(5642981)')
     const current=await client.query('SELECT origin,digest FROM fixture_version')
     if(current.rowCount){
@@ -52,14 +65,26 @@ async function seed() {
     }
     deepStrictEqual((await client.query('SELECT * FROM restaurants ORDER BY restaurant_id')).rows,restaurants)
     deepStrictEqual((await client.query('SELECT * FROM dishes ORDER BY dish_id')).rows,dishes)
-  })
-  console.log({database:process.env.NODE_ENV==='test'?'test':'dev',origin:catalogOrigin,digest,
+    await client.query('COMMIT')
+  } catch (error) {
+    await client.query('ROLLBACK').catch(() => undefined)
+    throw error
+  } finally {
+    await client.end().catch(() => undefined)
+  }
+  console.log({database:runtime.test?'test':'dev',origin:catalogOrigin,digest,
     restaurants:restaurants.length,dishes:dishes.length,intents:intents.length})
 }
 
 try {
   await migrate()
-  if (!process.argv.includes('--migrate-only')) await seed()
+  if (process.argv.includes('--deploy')) {
+    if (!await databaseReady(pool)) {
+      if (!process.env.TWIGGY_OFFICIAL_ZIP) throw Error('Empty or incomplete database. Mount the official ZIP and set TWIGGY_OFFICIAL_ZIP, or run a one-time seed job with node src/setup.ts before deploying.')
+      await seed()
+      if (!await databaseReady(pool)) throw Error('Catalog seed failed the readiness check')
+    }
+  } else if (!process.argv.includes('--migrate-only')) await seed()
 } finally {
   await pool.end()
 }

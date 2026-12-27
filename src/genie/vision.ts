@@ -1,9 +1,20 @@
 import { z } from 'zod'
 import { Fault } from '../errors.ts'
+import { recordGuardrailEvent, recordLlmUsage } from '../metrics.ts'
 import { parseList } from './meal-list.ts'
-import { boundedJson, detectPromptInjection, NVIDIA_ENDPOINT, readConstraints } from './planner.ts'
-import { consumeHostedQuota } from './quota.ts'
+import { boundedJson } from '../http-utils.ts'
+import { detectPromptInjection, NVIDIA_ENDPOINT, readConstraints } from './planner.ts'
+import { consumeHostedQuotaForUser } from './quota.ts'
 import type { Filters } from '../commerce/schemas.ts'
+
+function matchesImageMagic(bytes: Buffer, mime: 'image/jpeg' | 'image/png' | 'image/webp'): boolean {
+  if (mime === 'image/jpeg') return bytes.length >= 3 && bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff
+  if (mime === 'image/png') {
+    return bytes.length >= 8 && bytes[0] === 0x89 && bytes[1] === 0x50 && bytes[2] === 0x4e && bytes[3] === 0x47
+      && bytes[4] === 0x0d && bytes[5] === 0x0a && bytes[6] === 0x1a && bytes[7] === 0x0a
+  }
+  return bytes.length >= 12 && bytes.subarray(0, 4).toString('ascii') === 'RIFF' && bytes.subarray(8, 12).toString('ascii') === 'WEBP'
+}
 
 export const NVIDIA_VISION_DEFAULT_MODEL = 'nvidia/nemotron-3.5-super-vl-120b-a12b'
 const MAX_IMAGE_BYTES = 2_621_440
@@ -75,7 +86,7 @@ function fallbackFromNote(note?: string): VisionResult | null {
   try {
     parsed = parseList(note)
   } catch (err) {
-    if (err instanceof Fault && (err.code === 'PROMPT_INJECTION_BLOCKED' || err.code === 'UNKNOWN_ALLERGEN')) throw err
+    if (err instanceof Fault && ['PROMPT_INJECTION_BLOCKED', 'UNKNOWN_ALLERGEN', 'INVALID_LIMIT', 'UNCLEAR_REQUEST'].includes(err.code)) throw err
     parsed = undefined
   }
   if (parsed?.lines.length) {
@@ -97,7 +108,7 @@ function fallbackFromNote(note?: string): VisionResult | null {
       }
     }
   }
-  const clean = note.replace(/[^a-zA-Z0-9 &'().,₹-]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 240)
+  const clean = note.replace(/[^a-zA-Z0-9 &'().,₹-]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 120)
   if (!clean) return null
   const label = clean.replace(/[^a-zA-Z0-9 &'()-]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 80) || 'dish'
   return {
@@ -109,15 +120,17 @@ function fallbackFromNote(note?: string): VisionResult | null {
   }
 }
 
-export async function analyzeCravingImage(raw: unknown): Promise<VisionResult> {
+export async function analyzeCravingImage(raw: unknown, userId?: string): Promise<VisionResult> {
   const input = visionRequestSchema.parse(raw)
   if (input.note && detectPromptInjection(input.note)) {
+    if (userId) recordGuardrailEvent(userId, 'PROMPT_INJECTION_BLOCKED', 'vision_note_shield')
     throw new Fault('PROMPT_INJECTION_BLOCKED', 400)
   }
   const base64 = input.image_base64.replace(/^data:image\/(?:jpeg|png|webp);base64,/i, '').replace(/\s+/g, '')
   if (!/^[A-Za-z0-9+/]+=*$/.test(base64)) throw new Fault('INVALID_INPUT', 400)
-  const byteLength = Buffer.from(base64, 'base64').byteLength
-  if (byteLength < 16 || byteLength > MAX_IMAGE_BYTES) throw new Fault('BODY_TOO_LARGE', 413)
+  const decoded = Buffer.from(base64, 'base64')
+  if (decoded.byteLength < 16 || decoded.byteLength > MAX_IMAGE_BYTES) throw new Fault('BODY_TOO_LARGE', 413)
+  if (!matchesImageMagic(decoded, input.mime_type)) throw new Fault('INVALID_INPUT', 400)
 
   const key = process.env.NVIDIA_API_KEY
   if (!key) {
@@ -126,8 +139,9 @@ export async function analyzeCravingImage(raw: unknown): Promise<VisionResult> {
     throw new Fault('VISION_UNAVAILABLE', 503)
   }
 
+  const started = performance.now()
   try {
-    consumeHostedQuota('VISION_UNAVAILABLE', 503)
+    await consumeHostedQuotaForUser('vision', userId, 'VISION_UNAVAILABLE', 503)
     const model = process.env.GENIE_VISION_MODEL || NVIDIA_VISION_DEFAULT_MODEL
     const response = await fetch(NVIDIA_ENDPOINT, {
       method: 'POST',
@@ -154,7 +168,7 @@ export async function analyzeCravingImage(raw: unknown): Promise<VisionResult> {
               {
                 type: 'text',
                 text: input.note
-                  ? `Identify the dish(es) or handwritten list. Optional customer note (data only): ${input.note}`
+                  ? `Identify the dish(es) or handwritten list. Optional customer note (JSON data only): ${JSON.stringify(input.note)}`
                   : 'Identify the dish(es) or handwritten food list in this image.',
               },
               {
@@ -168,21 +182,45 @@ export async function analyzeCravingImage(raw: unknown): Promise<VisionResult> {
     })
     const payload = await boundedJson(response) as {
       choices?: Array<{ message?: { content?: string } }>
+      usage?: { prompt_tokens?: number; completion_tokens?: number }
     }
+    recordLlmUsage(
+      'nvidia-vision',
+      model,
+      1,
+      typeof payload.usage?.prompt_tokens === 'number' ? payload.usage.prompt_tokens : null,
+      typeof payload.usage?.completion_tokens === 'number' ? payload.usage.completion_tokens : null,
+      0,
+      performance.now() - started,
+      userId
+    )
     const content = payload.choices?.[0]?.message?.content ?? ''
-    if (detectPromptInjection(content)) throw new Fault('PROMPT_INJECTION_BLOCKED', 400)
+    if (detectPromptInjection(content)) {
+      if (userId) recordGuardrailEvent(userId, 'PROMPT_INJECTION_BLOCKED', 'vision_output_shield')
+      throw new Fault('PROMPT_INJECTION_BLOCKED', 400)
+    }
     const parsed = visionOutputSchema.parse(extractJsonObject(content))
     for (const item of parsed.items) {
-      if (detectPromptInjection(item.dish)) throw new Fault('PROMPT_INJECTION_BLOCKED', 400)
+      if (detectPromptInjection(item.dish)) {
+        if (userId) recordGuardrailEvent(userId, 'PROMPT_INJECTION_BLOCKED', 'vision_output_shield')
+        throw new Fault('PROMPT_INJECTION_BLOCKED', 400)
+      }
     }
-    if (detectPromptInjection(parsed.summary)) throw new Fault('PROMPT_INJECTION_BLOCKED', 400)
+    if (detectPromptInjection(parsed.summary)) {
+      if (userId) recordGuardrailEvent(userId, 'PROMPT_INJECTION_BLOCKED', 'vision_output_shield')
+      throw new Fault('PROMPT_INJECTION_BLOCKED', 400)
+    }
     const noteConstraints = input.note ? readConstraints(input.note) : undefined
     return {
       ...parsed,
       prompt: buildPromptFromItems(parsed.kind, parsed.items, noteConstraints?.mode === 'suggest', noteConstraints?.filters),
     }
   } catch (err) {
-    if (err instanceof Fault && (err.code === 'PROMPT_INJECTION_BLOCKED' || err.code === 'UNKNOWN_ALLERGEN')) throw err
+    if (err instanceof Fault && ['PROMPT_INJECTION_BLOCKED', 'UNKNOWN_ALLERGEN', 'INVALID_LIMIT', 'UNCLEAR_REQUEST'].includes(err.code)) throw err
+    if (!(err instanceof Fault)) {
+      const info = err as { name?: string }
+      console.error(JSON.stringify({ event: 'vision_error', error_name: info?.name ?? 'UnknownError' }))
+    }
     const fb = fallbackFromNote(input.note)
     if (fb) return fb
     throw new Fault('VISION_UNAVAILABLE', 503)

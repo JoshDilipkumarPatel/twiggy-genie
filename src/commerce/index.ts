@@ -1,8 +1,7 @@
+import { hooks } from '../hooks.ts'
 import type { z } from 'zod'
 import { pool, tx } from '../db.ts'
 import { Fault } from '../errors.ts'
-import { recordToolCall } from '../metrics.ts'
-import { publishRealtime } from '../realtime.ts'
 import { editCart, effectiveLimits, expectVersion, lockCart, quoteReadOnly, readContext, reset } from './cart.ts'
 import { discover } from './catalog.ts'
 import { place, preview } from './checkout.ts'
@@ -66,13 +65,13 @@ export async function runTool(
 ) {
   if (!Object.hasOwn(inputs, name)) throw new Fault('UNKNOWN_TOOL', 404)
   const started = performance.now()
-  const source = channel === 'genie' ? 'genie' : 'mcp'
+  const source = channel === 'external' ? 'mcp' : channel
   try {
     const out = await executeTool(userId, parse(name, args), channel)
-    recordToolCall(userId, source, name, performance.now() - started, true)
+    hooks.record(userId, source, name, performance.now() - started, true)
     return out
   } catch (err) {
-    recordToolCall(userId, source, name, performance.now() - started, false, err instanceof Fault ? err.code : 'SERVICE_ERROR')
+    hooks.record(userId, source, name, performance.now() - started, false, err instanceof Fault ? err.code : 'SERVICE_ERROR')
     throw err
   }
 }
@@ -103,7 +102,21 @@ async function executeTool(
     return outputs.track_order.parse(await trackOrderReadOnly(userId, order_id))
   }
 
-  // Mutating and commit tools acquire canonical row locks inside a transaction.
+  if (name === 'cancel_order') {
+    const { order_id, idempotency_key } = args
+    const validated = await tx(async db => {
+      const profile = await db.query('SELECT 1 FROM profiles WHERE user_id = $1 FOR UPDATE', [userId])
+      if (!profile.rowCount) throw new Fault('UNAUTHORIZED', 401)
+      return outputs.cancel_order.parse(await getOrder(db, userId, order_id, true, idempotency_key))
+    })
+    if (validated.status !== 'CANCELLED') {
+      throw new Fault('CANCEL_TOO_LATE', 409)
+    }
+    notifyOrderChange(userId)
+    return validated
+  }
+
+  // Mutating cart and commit tools acquire canonical row locks inside a transaction.
   const validated = await tx(async db => {
     const ctx = await lockCart(db, userId)
     let result: unknown
@@ -117,24 +130,16 @@ async function executeTool(
       case 'place_order':
         result = await place(ctx, channel, args)
         break
-      case 'cancel_order': {
-        const { order_id, idempotency_key } = args
-        result = await getOrder(db, userId, order_id, true, idempotency_key)
-        break
-      }
     }
     // Invalid service output must abort the whole transaction before commit.
     return outputs[name].parse(result)
   })
 
-  if (name === 'cancel_order' && 'status' in validated && validated.status !== 'CANCELLED') {
-    throw new Fault('CANCEL_TOO_LATE', 409)
-  }
-  if (name === 'place_order' || name === 'cancel_order') {
+  if (name === 'place_order') {
     notifyOrderChange(userId)
   }
   if (name === 'add_to_cart' || name === 'place_order') {
-    publishRealtime({ kind: 'group', userId, notice: {} })
+    hooks.publish({ kind: 'group', userId, notice: {} })
   }
   return validated
 }
@@ -146,6 +151,16 @@ export async function resetCart(userId: string, expected_cart_version: number) {
     expectVersion(ctx.state, expected_cart_version)
     return outputs.view_cart.parse(await reset(ctx))
   })
-  publishRealtime({ kind: 'group', userId, notice: {} })
+  hooks.publish({ kind: 'group', userId, notice: {} })
   return result
+}
+
+export { updateKitchenNote } from './cart.ts'
+export { onUserOrderChange, reorderLines } from './orders.ts'
+export { tokenizeQuery, tokenMatchKind } from './catalog.ts'
+export { groupStatus, createGroup, closeGroup, sharedCart, buildGroupSummary, onGroupChange, notifyGroupChange } from './groups.ts'
+
+export async function eligibleMenu(userId:string) {
+  const { profile, state, contributors } = await readContext(userId)
+  return discover(pool, profile, effectiveLimits(state, contributors), {limit:25}, undefined, true)
 }

@@ -101,7 +101,7 @@ test('A friend can order an excluded dish only in their own eligible cart',async
     const shared=await (await guest.request('group/view',invite)).json()
     assert.ok(shared.choices.every((d:{id:string})=>d.id!=='D1513'))
     const denied=await guest.request('group/add',{...invite,cart_version:cart.cart_version,dish_id:'D1513'})
-    assert.equal((await denied.json()).error,'ALLERGEN_CONFLICT')
+    assert.equal((await denied.json()).error,'GROUP_LIMITS')
     const personal=await (await guest.request('cart/edit',{dish_id:'D1513'})).json()
     assert.equal(personal.items[0].dish_id,'D1513')
     const review=await guest.turn({text:'review cart'})

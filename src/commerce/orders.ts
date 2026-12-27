@@ -1,29 +1,66 @@
+import { hooks } from '../hooks.ts'
 import type { PoolClient } from 'pg'
 import { pool, tx } from '../db.ts'
 import { Fault } from '../errors.ts'
-import { publishRealtime, subscribeRealtime } from '../realtime.ts'
 import { digest } from './cart.ts'
 import type { Order } from './schemas.ts'
 
-const lifecycle = ['PLACED', 'ACCEPTED', 'PREPARING', 'OUT_FOR_DELIVERY', 'DELIVERED']
+import { DELIVERY_STAGES as lifecycle, SIMULATOR_STAGE_SECONDS_PER_ETA_MINUTE } from '../policy-constants.ts'
 type Schedule = Pick<Order, 'order_id' | 'status' | 'eta_minutes'> & {
   user_id?: string
   next_transition_at: Date | null
 }
 // Snapshot the purchased lines, never the current menu or the user's next cart.
 // The correlated aggregate keeps order events and items from multiplying each other.
-const lineSummary = `o.fees_paise, o.kitchen_note, (
-  SELECT COALESCE(json_agg(json_build_object('name',i.name,'quantity',i.quantity,'price_paise',i.price_paise)
-    ORDER BY i.dish_id), '[]'::json) FROM order_items i WHERE i.order_id=o.order_id
+const lineSummary = `o.fees_paise, o.kitchen_note, o.payment_method, o.payment_status, o.paid_at, (
+  SELECT COALESCE(json_agg(
+    CASE
+      WHEN i.customizations IS NOT NULL AND i.customizations <> '{}'::jsonb
+        THEN json_build_object('name',i.name,'quantity',i.quantity,'price_paise',i.price_paise,'customizations',i.customizations)
+      ELSE json_build_object('name',i.name,'quantity',i.quantity,'price_paise',i.price_paise)
+    END ORDER BY i.dish_id), '[]'::json) FROM order_items i WHERE i.order_id=o.order_id
 ) AS items`
-type Row = { kitchen_note?:string | null } & Required<Pick<Order,'fees_paise'|'items'>> & Schedule & Pick<Order, 'total_paise' | 'restaurant_id' | 'restaurant_name'> & { placed_at: Date }
+type Row = {
+  kitchen_note?: string | null
+  payment_method?: 'cod' | 'upi_on_delivery' | 'simulated_wallet'
+  payment_status?: 'PENDING_ON_DELIVERY' | 'COLLECTED' | 'VOIDED'
+  paid_at?: Date | null
+} & Required<Pick<Order, 'fees_paise' | 'items'>> & Schedule & Pick<Order, 'total_paise' | 'restaurant_id' | 'restaurant_name'> & { placed_at: Date }
+
+type OrderHistoryEvent = { status: Order['status']; occurred_at: Date | string }
+
+function formatOrderRow(row: Row, events: OrderHistoryEvent[]): Order {
+  const total = Number(row.total_paise)
+  return {
+    order_id: row.order_id,
+    ...(row.kitchen_note && { kitchen_note: row.kitchen_note }),
+    ...(row.payment_method && { payment_method: row.payment_method }),
+    ...(row.payment_status && { payment_status: row.payment_status }),
+    ...(row.paid_at !== undefined && { paid_at: row.paid_at ? row.paid_at.toISOString() : null }),
+    items: row.items,
+    fees_paise: row.fees_paise,
+    status: row.status,
+    total_paise: total,
+    total_inr: total / 100,
+    eta_minutes: row.eta_minutes,
+    restaurant_id: row.restaurant_id,
+    restaurant_name: row.restaurant_name,
+    placed_at: row.placed_at.toISOString(),
+    history: events.map(event => ({
+      status: event.status,
+      occurred_at: event.occurred_at instanceof Date
+        ? event.occurred_at.toISOString()
+        : new Date(event.occurred_at).toISOString(),
+    })),
+  }
+}
 
 export function notifyOrderChange(userId: string) {
-  publishRealtime({ kind: 'order', userId })
+  hooks.publish({ kind: 'order', userId })
 }
 
 export function onUserOrderChange(userId: string, listener: () => void) {
-  return subscribeRealtime('order', userId, () => listener())
+  return hooks.subscribe('order', userId, () => listener())
 }
 
 async function transition(db: PoolClient, row: Schedule, status: Order['status'], at: Date) {
@@ -31,12 +68,33 @@ async function transition(db: PoolClient, row: Schedule, status: Order['status']
   row.status = status
   row.next_transition_at = ['CANCELLED', 'DELIVERED'].includes(status)
     ? null
-    : new Date(at.getTime() + row.eta_minutes * 1000)
-  await db.query('UPDATE orders SET status=$2,next_transition_at=$3 WHERE order_id=$1', [
-    row.order_id,
-    status,
-    row.next_transition_at,
-  ])
+    : new Date(at.getTime() + row.eta_minutes * SIMULATOR_STAGE_SECONDS_PER_ETA_MINUTE * 1000)
+  const { rows: [updated] } = await db.query<{
+    payment_status?: 'PENDING_ON_DELIVERY' | 'COLLECTED' | 'VOIDED'
+    paid_at?: Date | null
+  }>(
+    `UPDATE orders
+        SET status=$2::order_status,
+            next_transition_at=$3,
+            payment_status=CASE
+              WHEN $2::text='CANCELLED' THEN 'VOIDED'
+              WHEN $2::text='DELIVERED' AND payment_status='PENDING_ON_DELIVERY' THEN 'COLLECTED'
+              ELSE payment_status
+            END,
+            paid_at=CASE
+              WHEN $2::text='CANCELLED' THEN NULL
+              WHEN $2::text='DELIVERED' AND payment_status='PENDING_ON_DELIVERY' THEN COALESCE(paid_at, $4)
+              ELSE paid_at
+            END,
+            delivered_wall_at=CASE WHEN $2::text='DELIVERED' THEN clock_timestamp() ELSE delivered_wall_at END
+      WHERE order_id=$1
+      RETURNING payment_status, paid_at`,
+    [row.order_id, status, row.next_transition_at, at]
+  )
+  if (updated && 'payment_status' in row) {
+    ;(row as Row).payment_status = updated.payment_status
+    ;(row as Row).paid_at = updated.paid_at
+  }
   await db.query('INSERT INTO order_events(order_id,status,occurred_at) VALUES($1,$2,$3)', [
     row.order_id,
     status,
@@ -103,6 +161,7 @@ async function advanceDueOrdersForUser(userId: string) {
     for (const row of rows) await catchUp(db, row, now)
     return true
   })
+  if (advanced) notifyOrderChange(userId)
   return advanced
 }
 
@@ -129,21 +188,7 @@ export async function listUserOrders(userId: string): Promise<Order[]> {
       LIMIT 30`,
     [userId]
   )
-  return rows.map(row => ({
-    order_id: row.order_id,
-    ...(row.kitchen_note && {kitchen_note:row.kitchen_note}), items: row.items, fees_paise: row.fees_paise,
-    status: row.status,
-    total_paise: Number(row.total_paise),
-    total_inr: Number(row.total_paise) / 100,
-    eta_minutes: row.eta_minutes,
-    restaurant_id: row.restaurant_id,
-    restaurant_name: row.restaurant_name,
-    placed_at: row.placed_at.toISOString(),
-    history: row.history.map(event => ({
-      status: event.status,
-      occurred_at: new Date(event.occurred_at).toISOString(),
-    })),
-  }))
+  return rows.map(row => formatOrderRow(row, row.history))
 }
 
 export async function getOrder(
@@ -163,44 +208,38 @@ export async function getOrder(
   if (!row) throw new Fault('ORDER_NOT_FOUND', 404)
   const now = await databaseNow(db)
   await catchUp(db, row, now)
+  // Always check cancel idempotency key conflicts even if the order has left the cancellation window.
+  if (cancel && key) {
+    const hash = digest(row.order_id)
+    const previous = await db.query(
+      `SELECT request_hash FROM request_keys
+        WHERE user_id = $1 AND action = 'cancel' AND key = $2`,
+      [userId, key]
+    )
+    if (previous.rowCount && previous.rows[0].request_hash !== hash) {
+      throw new Fault('IDEMPOTENCY_CONFLICT', 409)
+    }
+  }
   // A late cancellation leaves the order untouched. The caller reports the
   // rejection after COMMIT so any missed transitions above remain durable.
   if (cancel && ['PLACED', 'ACCEPTED', 'CANCELLED'].includes(row.status)) {
     if (key) {
-      const hash = digest(row.order_id)
-      const result = await db.query(
+      await db.query(
         `INSERT INTO request_keys(user_id, action, key, request_hash)
          VALUES ($1, 'cancel', $2, $3)
          ON CONFLICT DO NOTHING`,
-        [userId, key, hash]
+        [userId, key, digest(row.order_id)]
       )
-      if (!result.rowCount) {
-        const previous = await db.query(
-          `SELECT request_hash FROM request_keys
-            WHERE user_id = $1 AND action = 'cancel' AND key = $2`,
-          [userId, key]
-        )
-        if (previous.rows[0].request_hash !== hash) throw new Fault('IDEMPOTENCY_CONFLICT', 409)
-      }
     }
-    if (row.status !== 'CANCELLED') await transition(db, row, 'CANCELLED', now)
+    if (row.status !== 'CANCELLED') {
+      await transition(db, row, 'CANCELLED', now)
+    }
   }
-  const { rows: events } = await db.query(
+  const { rows: events } = await db.query<OrderHistoryEvent>(
     'SELECT status, occurred_at FROM order_events WHERE order_id = $1 ORDER BY event_id',
     [orderId]
   )
-  return {
-    order_id: row.order_id,
-    ...(row.kitchen_note && {kitchen_note:row.kitchen_note}), items: row.items, fees_paise: row.fees_paise,
-    status: row.status,
-    total_paise: row.total_paise,
-    total_inr: row.total_paise / 100,
-    eta_minutes: row.eta_minutes,
-    restaurant_id: row.restaurant_id,
-    restaurant_name: row.restaurant_name,
-    placed_at: row.placed_at.toISOString(),
-    history: events.map(e => ({ status: e.status, occurred_at: e.occurred_at.toISOString() })),
-  }
+  return formatOrderRow(row, events)
 }
 
 // Read-only single-order lookup (catches up due transitions only if needed, avoiding unnecessary row locks on terminal orders).
@@ -211,7 +250,9 @@ export async function trackOrderReadOnly(userId: string, orderId: string): Promi
   )
   if (!meta) throw new Fault('ORDER_NOT_FOUND', 404)
   if (meta.due) {
-    return tx(db => getOrder(db, userId, orderId))
+    const order = await tx(db => getOrder(db, userId, orderId))
+    notifyOrderChange(userId)
+    return order
   }
   const { rows: [row] } = await pool.query<
     Row & { history: Array<{ status: Order['status']; occurred_at: string }> }
@@ -232,19 +273,22 @@ export async function trackOrderReadOnly(userId: string, orderId: string): Promi
     [userId, orderId]
   )
   if (!row) throw new Fault('ORDER_NOT_FOUND', 404)
-  return {
-    order_id: row.order_id,
-    ...(row.kitchen_note && {kitchen_note:row.kitchen_note}), items: row.items, fees_paise: row.fees_paise,
-    status: row.status,
-    total_paise: Number(row.total_paise),
-    total_inr: Number(row.total_paise) / 100,
-    eta_minutes: row.eta_minutes,
-    restaurant_id: row.restaurant_id,
-    restaurant_name: row.restaurant_name,
-    placed_at: row.placed_at.toISOString(),
-    history: row.history.map(event => ({
-      status: event.status,
-      occurred_at: new Date(event.occurred_at).toISOString(),
-    })),
-  }
+  return formatOrderRow(row, row.history)
+}
+
+export async function reorderLines(userId:string, orderId:string) {
+    const { rows } = await pool.query<{ dish_id: string; quantity: number; customizations: Record<string,string> }>(
+      `SELECT i.dish_id, i.quantity, i.customizations
+         FROM orders o
+         JOIN order_items i USING (order_id)
+        WHERE o.user_id = $1 AND o.order_id = $2
+        ORDER BY i.dish_id`,
+      [userId, orderId]
+    )
+    if (!rows.length) throw new Fault('ORDER_NOT_FOUND', 404)
+    return rows.map(r => ({
+      dish_id: r.dish_id,
+      quantity: r.quantity,
+      ...(r.customizations && Object.keys(r.customizations).length ? { customizations: r.customizations } : {}),
+    }))
 }

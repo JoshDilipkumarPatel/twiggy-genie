@@ -1,6 +1,6 @@
 import type { Diagnosis, Dish } from '../commerce/schemas.ts'
 import { ALLERGEN_LABELS, DELIVERY_FEE_PAISE } from '../policy-constants.ts'
-import type { Request } from './planner.ts'
+import type { Request } from './parser.ts'
 import type { ProfileSummary } from './state.ts'
 
 export type Candidate = { r: { restaurant_id: string; name: string }; d: Dish }
@@ -33,6 +33,13 @@ export function continueRequest(previous: Request, next: Request): Request {
 
 export type Preference = 'cheaper' | 'faster' | 'best rated'
 
+// Numbered branches must match the whole number. A different branch is an
+// alternative, even if it begins with the requested restaurant's name.
+export function matchesBranch(name: string, requested: string) {
+  const normalized = name.toLowerCase()
+  return /\d$/.test(requested) ? normalized === requested : normalized.includes(requested)
+}
+
 // Number and first meaningful word are independent clues, never aliases.
 export function similarBranch(requested: string, name: string) {
   const words = requested.toLowerCase().split(/\s+/)
@@ -57,7 +64,8 @@ export function explainMiss(request: Request, profile: ProfileSummary, cap: numb
     missing_dish: 'I could not find ' + subject + ' on the menus in ' + city + '.',
     closed: subject + ' is currently unavailable in ' + city + ' because the kitchen is closed or the dish is off the menu.',
     diet_or_allergens: 'I could not find a ' + city + ' option for ' + subject + ' that meets your diet and allergen limits.',
-    other_filters: 'I could not find ' + subject + ' in ' + city + ' within your time, rating or spice limits.',
+    eta: 'I could not find ' + subject + ' in ' + city + ' within your delivery time limit.',
+    other_filters: 'I could not find ' + subject + ' in ' + city + ' within your rating or spice limits.',
     budget: 'I could not find ' + subject + ' in ' + city + ' within your budget.',
     available: 'I could not find a matching dish for ' + subject + ' in ' + city + '.',
   }

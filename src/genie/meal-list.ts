@@ -1,16 +1,12 @@
 import type { Cart, Dish, Filters, Preview } from '../commerce/schemas.ts'
-import { tokenMatchKind, tokenizeQuery } from '../commerce/catalog.ts'
+import { tokenMatchKind, tokenizeQuery } from '../commerce/index.ts'
 import { Fault } from '../errors.ts'
 import type { CallTool } from '../mcp-client.ts'
 import { DELIVERY_FEE_PAISE } from '../policy-constants.ts'
-import { clean, readConstraints, readRequest, type Emit } from './planner.ts'
+import { clean, readConstraints, readRequest, type Emit } from './parser.ts'
 import { hybridEnabled, nvidiaList } from './nvidia.ts'
 import { SUGGESTION_TTL_MS, type Conversation, type DishCard, type QuickAction } from './state.ts'
-
-function matchesBranchName(name: string, requested: string) {
-  const normalized = name.toLowerCase()
-  return /\d$/.test(requested) ? normalized === requested : normalized.includes(requested)
-}
+import { matchesBranch } from './recovery.ts'
 
 type Line = NonNullable<Conversation['remaining']>['lines'][number]
 type List = {lines:Line[], filters:Filters, suggest:boolean, same?:boolean}
@@ -18,8 +14,11 @@ type Result =
   | { answer: string; remaining?: Conversation['remaining']; actions?: QuickAction[]; cards?: DishCard[] }
   | { preview: Preview; note?: string; actions?: QuickAction[] }
 
-const numbers = /\b(?:one|two|three|four|five|six|seven|eight|nine|ten|ek|do|teen|chaar|paanch|\d+)x?\b/
-const hindi:Record<string,string> = {ek:'one',do:'two',teen:'three',chaar:'four',paanch:'five'}
+const numbers = /\b(?:one|two|three|four|five|six|seven|eight|nine|ten|ek|do|teen|chaar|paanch|chheh|chhe|saat|aath|nau|das|\d+)x?\b/
+const hindi:Record<string,string> = {
+  ek:'one',do:'two',teen:'three',chaar:'four',paanch:'five',
+  chheh:'six',chhe:'six',saat:'seven',aath:'eight',nau:'nine',das:'ten',
+}
 const label = (line:Line) => line.quantity+' × '+line.dish
 const price = (p:number) => '₹'+(p/100).toFixed(2)
 
@@ -43,7 +42,7 @@ export function parseList(input:string): List | undefined {
   const base=readConstraints(text)
   if (/\b(?:and|plus)\s*$/.test(text)) throw new Fault('UNCLEAR_LIST')
   const parts=base.text.replace(/\s+/g,' ').replace(/\b(?:plates?|portions?|servings?) of\b/g,' ')
-    .replace(/(?<!\b(?:la|kar|de|bhej|mangwa|daal|hata|nikal|badal)\s+)\b(ek|do|teen|chaar|paanch)\b(?=\s+[a-z])/g,(n)=>hindi[n])
+    .replace(/(?<!\b(?:la|kar|de|bhej|mangwa|daal|hata|nikal|badal)\s+)\b(ek|do|teen|chaar|paanch|chheh|chhe|saat|aath|nau|das)\b(?=\s+[a-z])/g,(n)=>hindi[n])
     .split(/\s*(?:[,;&]|(?<!\d)\+|\b(?:and|plus)\b)\s*/)
     .flatMap(part=>{
       // Numbered branches belong to the preceding dish, regardless of their name.
@@ -156,7 +155,7 @@ export async function prepareList(list:List, transcript:string, cart:Cart, call:
       const found:Pick[]=[]
       const tokens=tokenizeQuery(query)
       for(const r of result.restaurants) {
-        if(line.restaurant && !matchesBranchName(r.name,line.restaurant)) continue
+        if(line.restaurant && !matchesBranch(r.name,line.restaurant)) continue
         if(same && cart.items.length && !existing.has(r.restaurant_id)) continue
         const dish=exactOnly
           ? r.dishes[0]

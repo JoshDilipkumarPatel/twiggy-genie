@@ -105,7 +105,7 @@ test('MCP search explains empty results without exposing unaffordable or unsafe 
   assert.equal((await diagnose({restaurant:'Spice Junction 13'})).diagnosis?.reason, 'closed')
   assert.equal((await diagnose({query:'chicken kathi roll'})).diagnosis?.reason, 'diet_or_allergens')
   assert.equal((await diagnose({query:'peanut chikki'})).diagnosis?.reason, 'diet_or_allergens')
-  assert.equal((await diagnose({query:'mysore masala dosa'}, {max_eta_minutes:1})).diagnosis?.reason, 'other_filters')
+  assert.equal((await diagnose({query:'mysore masala dosa'}, {max_eta_minutes:1})).diagnosis?.reason, 'eta')
   const group = await diagnose({query:'mysore masala dosa', restaurant:'Chaat Hub 1', quantity:2, max_total_inr:5000})
   assert.equal(group.diagnosis?.reason, 'budget')
   assert.equal(group.diagnosis?.price_scope, 'target')
@@ -203,5 +203,78 @@ test('official high value cart enforces two-step tokens, and a lower cap cannot 
   assert.ok(second.high_value_confirmation_id)
   assert.equal((await a.call('place_order',{confirmation_id:first.confirmation_id,high_value_confirmation_id:second.high_value_confirmation_id})).total_paise,207800)
  }finally{await a.close();await b.close()}
+})
+
+test('hardening regressions: fish-name allergen fallback, customizations, cross-kitchen safety priority, RFC 9728 /mcp metadata and active orders resource', async () => {
+  const metaRes = await fetch(base + '/.well-known/oauth-protected-resource/mcp')
+  assert.equal(metaRes.status, 200)
+  const meta = await metaRes.json()
+  assert.equal(meta.resource, base + '/mcp')
+
+  const fishDish = data.dishes.find(d =>
+    /\bfish\b/i.test(d.name) && d.available &&
+    data.restaurants.some(r => r.restaurant_id === d.restaurant_id && r.is_open)
+  )!
+  assert.ok(fishDish)
+  const fishCity = data.restaurants.find(r => r.restaurant_id === fishDish.restaurant_id)!.city
+  const fishUser = await connect({ city: fishCity, diet: 'nonveg', allergens: ['fish'], budget: 1000 })
+  try {
+    await fishUser.reject('add_to_cart', { dish_id: fishDish.dish_id }, 'ALLERGEN_CONFLICT')
+  } finally {
+    await fishUser.close()
+  }
+
+  const vegPeanut = await connect({ city: 'Bengaluru', diet: 'veg', allergens: ['peanut'], budget: 1000 })
+  try {
+    await vegPeanut.reject('add_to_cart', { dish_id: 'D0001', customizations: { note: 'add extra peanut chutney' } }, 'ALLERGEN_CONFLICT')
+    const safeCart = await vegPeanut.call('add_to_cart', { dish_id: 'D0001', customizations: { note: 'no onion, no peanut chutney' } })
+    assert.equal(safeCart.items.length, 1)
+
+    const otherPeanut = data.dishes.find(d =>
+      d.restaurant_id !== safeCart.restaurant_id && d.diet === 'veg' && d.allergens.includes('peanut') && d.available &&
+      d.price_paise <= 90000 && data.restaurants.some(r => r.restaurant_id === d.restaurant_id && r.is_open && r.city === 'Bengaluru')
+    )!
+    assert.ok(otherPeanut)
+    await vegPeanut.reject('add_to_cart', { dish_id: otherPeanut.dish_id }, 'ALLERGEN_CONFLICT')
+
+    const preview = await vegPeanut.call('preview_order', { expected_cart_version: safeCart.cart_version })
+    const placed = await vegPeanut.call('place_order', { confirmation_id: preview.confirmation_id })
+    // Advance directly past all stages via DB clock and verify track_order returns COLLECTED + paid_at immediately.
+    await pool.query("UPDATE orders SET status='OUT_FOR_DELIVERY', next_transition_at=clock_timestamp()-interval '1 second' WHERE order_id=$1", [placed.order_id])
+    const delivered = await vegPeanut.call('track_order', { order_id: placed.order_id })
+    assert.equal(delivered.status, 'DELIVERED')
+    assert.equal(delivered.payment_status, 'COLLECTED')
+    assert.ok(delivered.paid_at)
+    const activeRes = await vegPeanut.client.readResource({ uri: 'twiggy://orders/active' })
+    const activeJson = JSON.parse((activeRes.contents[0] as { text: string }).text)
+    assert.equal(activeJson.orders.length, 0)
+  } finally {
+    await vegPeanut.close()
+  }
+
+  // Gluten allergy blocks wheat/atta customizations symmetrically, and /mcp rejects JSON-RPC batch arrays.
+  const glutenUser = await connect({ city: 'Bengaluru', diet: 'veg', allergens: ['gluten'], budget: 1000 })
+  try {
+    await glutenUser.reject('add_to_cart', { dish_id: 'D0001', customizations: { bread: 'atta roti' } }, 'ALLERGEN_CONFLICT')
+  } finally {
+    await glutenUser.close()
+  }
+  const tokenRes = await fetch(base + '/api/eval/token', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ diet: 'veg', allergens: [], city: 'Bengaluru', budget: 500 }),
+  })
+  const { token: batchToken } = await tokenRes.json()
+  try {
+    const batchRes = await fetch(base + '/mcp', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + batchToken },
+      body: JSON.stringify([{ jsonrpc: '2.0', id: 1, method: 'tools/list' }]),
+    })
+    assert.equal(batchRes.status, 400)
+  } finally {
+    const { rows: [actor] } = await pool.query('SELECT user_id FROM credentials WHERE token_hash=$1', [tokenDigest(batchToken)])
+    if (actor) await pool.query("DELETE FROM users WHERE id=$1 AND kind='eval'", [actor.user_id])
+  }
 })
 

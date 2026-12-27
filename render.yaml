@@ -1,6 +1,10 @@
 # Render Blueprint for single-replica Twiggy Genie deployment.
 # Mount or supply TWIGGY_OFFICIAL_ZIP when running the one-time setup job:
 #   node src/setup.ts
+# Note: Render's internal Postgres connectionString (dpg-*-a) runs over Render's
+# private network without TLS, so DATABASE_SSL_INTERNAL=off is enabled below.
+# To use Render's external TLS endpoint instead, set DATABASE_URL with sslmode=require
+# and remove DATABASE_SSL_INTERNAL.
 services:
   - type: web
     name: twiggy-genie
@@ -8,6 +12,7 @@ services:
     plan: starter
     numInstances: 1
     healthCheckPath: /ready
+    preDeployCommand: node src/setup.ts --deploy
     envVars:
       - key: NODE_ENV
         value: production
@@ -15,10 +20,24 @@ services:
         value: "1"
       - key: TRUST_PROXY
         value: "1"
+      - key: PG_POOL_MAX
+        value: "8"
+      - key: GENIE_MAX_CONCURRENT_CHATS
+        value: "6"
+      - key: MCP_ALLOW_LOCAL_INSPECTOR
+        value: "0"
+      - key: EVAL_TOKEN_ENABLED
+        value: "1"
+      - key: OAUTH_CSRF_SECRET
+        generateValue: true
+      - key: GENIE_STATE_KEY
+        generateValue: true
       - key: GENIE_PROVIDER
         value: offline
       - key: PUBLIC_ORIGIN
         sync: false
+      - key: DATABASE_SSL_INTERNAL
+        value: "off"
       - key: DATABASE_URL
         fromDatabase:
           name: twiggy-genie-db

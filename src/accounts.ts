@@ -1,7 +1,11 @@
+import { hooks } from './hooks.ts'
+import { runtime } from './config.ts'
+import { OPAQUE_TOKEN_RE } from './shared/tokens.ts'
 import { createHash, randomBytes, scrypt, timingSafeEqual } from 'node:crypto'
-import { EventEmitter } from 'node:events'
 import { z } from 'zod'
-import { catalogOrigin, cities } from './data/config.ts'
+import { city } from './shared/city.ts'
+export { city }
+import { cities } from './data/config.ts'
 import { pool, tx } from './db.ts'
 import { Fault } from './errors.ts'
 import { normalizeAllergens, paise } from './policy.ts'
@@ -20,26 +24,6 @@ const diet = z
           ? 'eggetarian'
           : s
   )
-
-export const city = z
-  .string()
-  .trim()
-  .min(1)
-  .max(50)
-  .transform(value => {
-    const key = value.toLowerCase()
-    const normalized =
-      key === 'bangalore'
-        ? 'bengaluru'
-        : ['delhi', 'new delhi'].includes(key)
-          ? catalogOrigin === 'official'
-            ? 'delhi'
-            : 'new delhi'
-          : key
-    const result = Object.keys(cities).find(name => name.toLowerCase() === normalized)
-    if (!result) throw new Fault('UNSUPPORTED_CITY')
-    return result
-  })
 
 const address = z.string().trim().min(3).max(240).regex(/^[^\p{Cc}\p{Cf}]+$/u)
 
@@ -70,6 +54,7 @@ const loginFields = z.strictObject({
 })
 
 export const registration = loginFields.extend({ profile: memberProfile })
+export const demoRegistration = z.strictObject({ profile: memberProfile })
 
 type ProfileInput = {
   city: string
@@ -109,15 +94,31 @@ function profileValues(input: ProfileInput) {
   ]
 }
 
-async function insertAccount(input: ProfileInput, email?: string, passwordHash?: string) {
+async function insertAccount(
+  input: ProfileInput,
+  email?: string,
+  passwordHash?: string,
+  maxExpiringCap?: number,
+  expiresInterval?: '1 hour' | '24 hours'
+) {
   const values = profileValues(input)
+  const interval = expiresInterval ?? (email ? undefined : '1 hour')
   return tx(async client => {
+    if (interval && maxExpiringCap !== undefined) {
+      await client.query('SELECT pg_advisory_xact_lock(7894124)')
+      const { rows: [stats] } = await client.query<{ total: number }>(
+        'SELECT count(*)::int AS total FROM users WHERE expires_at IS NOT NULL AND expires_at > clock_timestamp()'
+      )
+      if ((stats?.total ?? 0) >= maxExpiringCap) {
+        throw new Fault('RATE_LIMITED', 429)
+      }
+    }
     const row = await client.query<{ id: string }>(
       `INSERT INTO users(kind, email, password_hash, expires_at)
-       VALUES ($1, $2, $3, CASE WHEN $1 = 'eval' THEN now() + interval '2 hours' END)
+       VALUES ($1, $2, $3, CASE WHEN $4::text IS NOT NULL THEN now() + $4::interval END)
        ON CONFLICT (email) DO NOTHING
        RETURNING id`,
-      [email ? 'member' : 'eval', email, passwordHash]
+      [email ? 'member' : 'eval', email, passwordHash, interval ?? null]
     )
     if (!row.rowCount) throw new Fault('ACCOUNT_UNAVAILABLE', 409)
     const id = row.rows[0].id
@@ -147,8 +148,9 @@ export async function getProfile(userId: string) {
   return rows[0]
 }
 
-export async function updateProfile(userId: string, input: ProfileInput) {
-  const result = await pool.query(
+export async function updateProfile(userId: string, input: ProfileInput, db?: import('pg').PoolClient) {
+  const executor = db ?? pool
+  const result = await executor.query(
     `UPDATE profiles
         SET city = $2, address = $3, latitude = $4, longitude = $5,
             diet = $6, allergens = $7, budget_paise = $8, remember = $9,
@@ -162,47 +164,64 @@ export async function updateProfile(userId: string, input: ProfileInput) {
 // OWASP interactive scrypt parameters (~32 MB per hash). Legacy 131072 hashes remain readable.
 const DEFAULT_SCRYPT_N = 32_768
 const LEGACY_SCRYPT_N = 131_072
-const MAX_CONCURRENT_HASHES = 6
+const RAW_SCRYPT_CONCURRENT = Number(process.env.SCRYPT_MAX_CONCURRENT?.trim() || 3)
+const MAX_CONCURRENT_HASHES = Number.isFinite(RAW_SCRYPT_CONCURRENT)
+  ? Math.max(2, Math.min(8, Math.trunc(RAW_SCRYPT_CONCURRENT)))
+  : 3
+const MAX_CONCURRENT_LEGACY = 1
 let hashing = 0
+let legacyHashing = 0
 
-// Per-email failure throttling prevents one account from triggering global auth DoS.
+// Per-(email, ip) failure throttling with LRU cap prevents global lockout & Map growth DoS.
 const failedLogins = new Map<string, { count: number; resetAt: number }>()
 const LOGIN_WINDOW_MS = 60_000
-const LOGIN_MAX_FAILS_PER_EMAIL = 8
+const LOGIN_MAX_FAILS_PER_KEY = 8
+const MAX_FAILED_LOGIN_ENTRIES = 10_000
 
-function checkEmailThrottle(email: string) {
+function throttleKey(email: string, ip?: string) {
+  return ip ? `${email}\0${ip}` : email
+}
+
+function checkLoginThrottle(key: string) {
   const now = Date.now()
-  const entry = failedLogins.get(email)
+  const entry = failedLogins.get(key)
   if (!entry) return
   if (entry.resetAt <= now) {
-    failedLogins.delete(email)
+    failedLogins.delete(key)
     return
   }
-  if (entry.count >= LOGIN_MAX_FAILS_PER_EMAIL) {
+  if (entry.count >= LOGIN_MAX_FAILS_PER_KEY) {
     throw new Fault('RATE_LIMITED', 429)
   }
 }
 
-function recordLoginFailure(email: string) {
+function recordLoginFailure(key: string) {
   const now = Date.now()
-  const entry = failedLogins.get(email)
-  if (!entry || entry.resetAt <= now) {
-    failedLogins.set(email, { count: 1, resetAt: now + LOGIN_WINDOW_MS })
+  const existing = failedLogins.get(key)
+  if (!existing || existing.resetAt <= now) {
+    failedLogins.delete(key)
+    failedLogins.set(key, { count: 1, resetAt: now + LOGIN_WINDOW_MS })
   } else {
-    entry.count++
+    existing.count++
+    failedLogins.delete(key)
+    failedLogins.set(key, existing)
   }
-  if (failedLogins.size > 10_000) {
-    for (const [k, v] of failedLogins) {
-      if (v.resetAt <= now) failedLogins.delete(k)
-    }
+  while (failedLogins.size > MAX_FAILED_LOGIN_ENTRIES) {
+    const oldest = failedLogins.keys().next().value
+    if (!oldest) break
+    failedLogins.delete(oldest)
   }
 }
 
 async function derive(password: string, salt: string, costN = DEFAULT_SCRYPT_N) {
-  if (hashing >= MAX_CONCURRENT_HASHES) throw new Fault('AUTH_BUSY', 429)
+  const isLegacy = costN > DEFAULT_SCRYPT_N
+  if (hashing >= MAX_CONCURRENT_HASHES || (isLegacy && legacyHashing >= MAX_CONCURRENT_LEGACY)) {
+    throw new Fault('AUTH_BUSY', 429)
+  }
   hashing++
+  if (isLegacy) legacyHashing++
   try {
-    const maxmem = costN > DEFAULT_SCRYPT_N ? 192 * 1024 * 1024 : 64 * 1024 * 1024
+    const maxmem = isLegacy ? 192 * 1024 * 1024 : 64 * 1024 * 1024
     return await new Promise<Buffer>((resolve, reject) =>
       scrypt(password, salt, 64, { N: costN, r: 8, p: 1, maxmem }, (err, key) =>
         err ? reject(err) : resolve(key)
@@ -210,20 +229,26 @@ async function derive(password: string, salt: string, costN = DEFAULT_SCRYPT_N) 
     )
   } finally {
     hashing--
+    if (isLegacy) legacyHashing--
   }
 }
 
 function parseStoredHash(stored?: string) {
-  if (!stored) {
-    return { costN: DEFAULT_SCRYPT_N, salt: randomBytes(16).toString('hex'), digest: '00'.repeat(64) }
-  }
+  const dummy = { costN: DEFAULT_SCRYPT_N, salt: randomBytes(16).toString('hex'), digest: '00'.repeat(64), valid: false }
+  if (!stored) return dummy
   if (stored.startsWith('scrypt$')) {
-    const [, nRaw, rest] = stored.split('$')
-    const [salt, digest] = rest.split(':')
-    return { costN: Number(nRaw), salt, digest }
+    const parts = stored.split('$')
+    if (parts.length !== 3) return dummy
+    const costN = Number(parts[1])
+    const [salt, digest] = parts[2].split(':')
+    if (!Number.isInteger(costN) || costN < 16_384 || costN > LEGACY_SCRYPT_N || !salt || !/^[0-9a-f]{128}$/i.test(digest ?? '')) {
+      return dummy
+    }
+    return { costN, salt, digest, valid: true }
   }
   const [salt, digest] = stored.split(':')
-  return { costN: LEGACY_SCRYPT_N, salt, digest }
+  if (!salt || !/^[0-9a-f]{128}$/i.test(digest ?? '')) return dummy
+  return { costN: LEGACY_SCRYPT_N, salt, digest, valid: true }
 }
 
 export async function register(body: unknown) {
@@ -233,35 +258,50 @@ export async function register(body: unknown) {
   return insertAccount(profile, email, `scrypt$${DEFAULT_SCRYPT_N}$${salt}:${key.toString('hex')}`)
 }
 
-export async function login(body: unknown) {
+// Disposable quick-start web account that expires automatically after 24 hours.
+export async function registerDemo(body: unknown) {
+  const { profile } = demoRegistration.parse(body)
+  const email = `demo-${randomBytes(8).toString('hex')}@example.test`
+  const unusableHash = `scrypt$${DEFAULT_SCRYPT_N}$${randomBytes(16).toString('hex')}:${randomBytes(64).toString('hex')}`
+  return insertAccount(profile, email, unusableHash, runtime.maxEvalUsers, '24 hours')
+}
+
+export async function login(body: unknown, clientIp?: string) {
   const { email, password } = loginFields.parse(body)
-  checkEmailThrottle(email)
+  const keyId = throttleKey(email, clientIp)
+  checkLoginThrottle(keyId)
   const { rows } = await pool.query(
-    "SELECT id, password_hash FROM users WHERE kind = 'member' AND email = $1",
+    "SELECT id, password_hash FROM users WHERE kind = 'member' AND email = $1 AND (expires_at IS NULL OR expires_at > clock_timestamp())",
     [email]
   )
-  const { costN, salt, digest } = parseStoredHash(rows[0]?.password_hash)
+  const { costN, salt, digest, valid } = parseStoredHash(rows[0]?.password_hash)
   const key = await derive(password, salt, costN)
-  if (!timingSafeEqual(key, Buffer.from(digest, 'hex')) || !rows.length) {
-    recordLoginFailure(email)
+  const expected = Buffer.from(digest, 'hex')
+  const ok = valid && rows.length > 0 && key.length === expected.length && timingSafeEqual(key, expected)
+  if (!ok) {
+    recordLoginFailure(keyId)
     throw new Fault('INVALID_LOGIN', 401)
   }
-  failedLogins.delete(email)
+  failedLogins.delete(keyId)
+  // Rehash legacy N=131072 passwords down to interactive N=32768 to reduce RAM DoS surface.
+  if (costN > DEFAULT_SCRYPT_N) {
+    const freshSalt = randomBytes(16).toString('hex')
+    const freshKey = await derive(password, freshSalt, DEFAULT_SCRYPT_N).catch(() => null)
+    if (freshKey) {
+      await pool.query(
+        'UPDATE users SET password_hash = $2 WHERE id = $1',
+        [rows[0].id, `scrypt$${DEFAULT_SCRYPT_N}$${freshSalt}:${freshKey.toString('hex')}`]
+      ).catch(() => undefined)
+    }
+  }
   return rows[0].id as string
 }
 
 export type Audience = 'web' | 'mcp' | 'genie' | 'assistant'
 export const tokenDigest = (raw: string) => createHash('sha256').update(raw).digest('hex')
 
-const sessionBus = new EventEmitter()
-sessionBus.setMaxListeners(0)
-
 export function onSessionRevoked(rawToken: string, listener: () => void) {
-  const channel = 'revoke:' + tokenDigest(rawToken)
-  sessionBus.on(channel, listener)
-  return () => {
-    sessionBus.off(channel, listener)
-  }
+  return hooks.subscribe('revoke', tokenDigest(rawToken), () => listener())
 }
 
 export async function issue(userId: string, audience: Audience, parent?: string, scope = 'mcp:read mcp:order') {
@@ -271,7 +311,9 @@ export async function issue(userId: string, audience: Audience, parent?: string,
 export async function issueWithParentHash(userId: string, audience: Audience, parentHash?: string, scope = 'mcp:read mcp:order') {
   const token = randomBytes(32).toString('base64url')
   const ttl = { web: 8 * 3600, mcp: 3600, assistant: 3600, genie: 60 }[audience]
-  const safeScope = scope === 'mcp:read' || scope === 'mcp:order' ? scope : 'mcp:read mcp:order'
+  const validScopes = new Set(['mcp:read', 'mcp:order', 'mcp:read mcp:order'])
+  if (!validScopes.has(scope)) throw new Fault('INVALID_SCOPE', 400)
+  const safeScope = scope
   const result = await pool.query(
     `INSERT INTO credentials(token_hash, user_id, audience, expires_at, parent_hash, scope)
      SELECT $1, id, $3, now() + make_interval(secs => $4), $5, $6
@@ -291,7 +333,7 @@ export async function issueWithParentHash(userId: string, audience: Audience, pa
 }
 
 export async function authenticate(raw: string | undefined, allowed: Audience[]) {
-  if (!raw || !/^[\w-]{43}$/.test(raw)) throw new Fault('UNAUTHORIZED', 401)
+  if (!raw || !OPAQUE_TOKEN_RE.test(raw)) throw new Fault('UNAUTHORIZED', 401)
   const result = await pool.query<{ user_id: string; audience: Audience; scope: string }>(
     `SELECT c.user_id, c.audience, c.scope
        FROM credentials c
@@ -312,24 +354,52 @@ export async function authenticate(raw: string | undefined, allowed: Audience[])
 
 export async function revoke(token: string) {
   const digest = tokenDigest(token)
-  await pool.query('DELETE FROM credentials WHERE token_hash = $1', [digest])
-  sessionBus.emit('revoke:' + digest)
+  const { rows } = await pool.query('DELETE FROM credentials WHERE token_hash = $1 OR parent_hash = $1 RETURNING audience', [digest])
+  if (rows.some(row => row.audience === 'web')) hooks.publish({ kind: 'revoke', userId: digest, notice: {} })
 }
 
 export async function disconnectAssistants(userId: string) {
-  await pool.query("DELETE FROM credentials WHERE user_id=$1 AND audience='assistant'", [userId])
+  await tx(async db => {
+    await db.query("DELETE FROM credentials WHERE user_id=$1 AND audience='assistant'", [userId])
+    await db.query('DELETE FROM oauth_codes WHERE user_id=$1', [userId])
+  })
+}
+
+async function deleteBatched(client: import('pg').PoolClient, sql: string, batchSize = 500, maxBatches = 10) {
+  for (let i = 0; i < maxBatches; i++) {
+    const res = await client.query(sql, [batchSize])
+    if ((res.rowCount ?? 0) < batchSize) break
+  }
 }
 
 export async function cleanup() {
-  await pool.query('DELETE FROM credentials WHERE expires_at <= now() OR revoked_at IS NOT NULL')
-  await pool.query('DELETE FROM oauth_codes WHERE expires_at <= now() OR used_at IS NOT NULL')
-  await pool.query("DELETE FROM users WHERE kind = 'eval' AND expires_at <= now()")
-  await pool.query("DELETE FROM request_keys WHERE created_at < now() - interval '24 hours'")
-  await pool.query(`
-    DELETE FROM previews p
-     WHERE expires_at < now() - interval '1 day'
-       AND NOT EXISTS (
-         SELECT 1 FROM orders o
-          WHERE (o.user_id, o.confirmation_hash) = (p.user_id, p.confirmation_hash)
+  await tx(async client => {
+    const lock = await client.query<{ locked: boolean }>('SELECT pg_try_advisory_xact_lock(7894123) AS locked')
+    if (!lock.rows[0]?.locked) return
+    await deleteBatched(client, 'DELETE FROM credentials WHERE token_hash IN (SELECT token_hash FROM credentials WHERE expires_at <= now() LIMIT $1)')
+    await deleteBatched(client, 'DELETE FROM credentials WHERE token_hash IN (SELECT token_hash FROM credentials WHERE revoked_at IS NOT NULL LIMIT $1)')
+    await deleteBatched(client, 'DELETE FROM oauth_codes WHERE code_hash IN (SELECT code_hash FROM oauth_codes WHERE expires_at <= now() LIMIT $1)')
+    await deleteBatched(client, 'DELETE FROM oauth_codes WHERE code_hash IN (SELECT code_hash FROM oauth_codes WHERE used_at IS NOT NULL LIMIT $1)')
+    await deleteBatched(client, 'DELETE FROM users WHERE id IN (SELECT id FROM users WHERE expires_at IS NOT NULL AND expires_at <= now() LIMIT $1)')
+    await deleteBatched(client, "DELETE FROM group_links WHERE owner_id IN (SELECT owner_id FROM group_links WHERE expires_at <= now() LIMIT $1)")
+    await deleteBatched(client, "DELETE FROM oauth_clients WHERE client_id IN (SELECT client_id FROM oauth_clients WHERE last_used_at < now() - interval '30 days' LIMIT $1)")
+    await deleteBatched(client, "DELETE FROM request_keys WHERE (user_id, action, key) IN (SELECT user_id, action, key FROM request_keys WHERE created_at < now() - interval '24 hours' LIMIT $1)")
+    await deleteBatched(client, "DELETE FROM hosted_quota WHERE bucket IN (SELECT bucket FROM hosted_quota WHERE window_start < now() - interval '7 days' LIMIT $1)")
+    await deleteBatched(client, `
+      DELETE FROM previews
+       WHERE (user_id, confirmation_hash) IN (
+         SELECT p.user_id, p.confirmation_hash FROM previews p
+          WHERE p.expires_at < now() - interval '1 day'
+            AND NOT EXISTS (
+              SELECT 1 FROM orders o
+               WHERE (o.user_id, o.confirmation_hash) = (p.user_id, p.confirmation_hash)
+            )
+          LIMIT $1
        )`)
+  })
+}
+
+export async function issueEvalToken(input: unknown) {
+  const user = await insertAccount(evalProfile.parse(input), undefined, undefined, runtime.maxEvalUsers)
+  return issue(user, 'mcp')
 }

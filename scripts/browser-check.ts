@@ -12,7 +12,7 @@ process.env.GENIE_PROVIDER ??= 'offline'
 const { startServer } = await import('../src/server.ts')
 const { pool } = await import('../src/db.ts')
 const server = await startServer()
-const browser = await chromium.launch({ channel: 'chrome', headless: true })
+const browser = await chromium.launch({ ...(process.env.PLAYWRIGHT_CHANNEL === 'bundled' ? {} : { channel: process.env.PLAYWRIGHT_CHANNEL ?? 'chrome' }), headless: true })
 const page = await browser.newPage({ viewport: { width: 1440, height: 900 } })
 const errors: string[] = []
 page.on('pageerror', e => errors.push(e.message))
@@ -123,8 +123,12 @@ try {
     (await pool.query('SELECT count(*)::int n FROM orders o JOIN users u ON o.user_id=u.id WHERE u.email=$1', [email])).rows[0].n,
     1
   )
+  await pool.query(
+    "UPDATE orders SET next_transition_at = clock_timestamp() - interval '1 second' WHERE user_id = (SELECT id FROM users WHERE email = $1) AND next_transition_at IS NOT NULL",
+    [email]
+  )
   await page.locator('.timeline [role=status]').filter({hasText:/Accepted|Preparing|On the way|Delivered/})
-    .waitFor({timeout: 35000})
+    .waitFor({timeout: 15000})
   await checkBranchSelection()
   assert.equal(errors.length, 0, errors.join('\n'))
   console.log('Browser: signup, Edit Profile dairy preservation, suggestion-only, order preview, explicit confirmation, order timeline, UTF-8 DOM and DB state verified; no page errors.')

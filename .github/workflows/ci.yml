@@ -6,9 +6,17 @@ on:
   pull_request:
     branches: [main]
 
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   verify:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     env:
       NODE_ENV: test
       TWIGGY_DATASET: synthetic
@@ -20,9 +28,14 @@ jobs:
           cache: npm
       - run: npm ci
       - run: npm run typecheck
+      - run: node scripts/check-boundaries.ts
+      # Official data is supplied privately. npm run verify always requires it locally.
+      - run: npm run test:catalog
+        if: hashFiles('1797832421911-twiggy_genie_v1.zip') != ''
       # The tests compare the committed fixture bytes with a fresh in-memory generation.
       - run: npm run setup:test
       - run: npm test
       - run: npm run build
         env:
           NODE_ENV: production
+      - run: npm audit --omit=dev --audit-level=high

@@ -3,7 +3,7 @@ import { ArrowUp, Camera, Check, Copy, ChevronRight, CircleAlert, CloudRain, Fla
 import { Voice } from './voice.tsx'
 import { artwork, icon } from './account.tsx'
 import { DishCards } from './cards.tsx'
-import { usesHinglish } from '../src/genie/hinglish.ts'
+import { usesHinglish } from '../src/shared/hinglish.ts'
 import { api, explain, label, RequestError, type Cart, type ChatState, type ContextSuggestion, type DishCard, type Profile, type QuickAction, type ShieldNotice, type Trace, type Turn, type Usage, type VisionResult } from './api.ts'
 
 export type Streaming = {
@@ -230,25 +230,32 @@ export function Chat({
   const [draft, setDraft] = useState('')
   const [scanning, setScanning] = useState(false)
   const log = useRef<HTMLDivElement>(null)
+  const pinnedRef = useRef(true)
   const field = useRef<HTMLTextAreaElement>(null)
   const fileRef = useRef<HTMLInputElement>(null)
+  const mountedRef = useRef(true)
   const empty = !state.messages.length && !streaming
 
   useEffect(() => {
+    mountedRef.current = true
+    return () => { mountedRef.current = false }
+  }, [])
+
+  useEffect(() => {
     const node = log.current
-    if (node && !empty) node.scrollTop = node.scrollHeight
+    if (node && !empty && pinnedRef.current) node.scrollTop = node.scrollHeight
   }, [state, streaming, empty, scrollKey])
 
   // Keep the latest update visible on rotation, unless the reader scrolled back.
   useEffect(() => {
     const node = log.current
     if (!node || empty) return
-    let pinned = true
+    pinnedRef.current = true
     const onScroll = () => {
-      pinned = node.scrollHeight - node.clientHeight - node.scrollTop < 36
+      pinnedRef.current = node.scrollHeight - node.clientHeight - node.scrollTop < 48
     }
     const observer = new ResizeObserver(() => {
-      if (pinned) node.scrollTop = node.scrollHeight
+      if (pinnedRef.current) node.scrollTop = node.scrollHeight
     })
     observer.observe(node)
     node.addEventListener('scroll', onScroll)
@@ -273,6 +280,10 @@ export function Chat({
       onVisionError('Upload a JPEG, PNG, or WebP photo of a dish or handwritten food list.')
       return
     }
+    if (file.size > 10_000_000) {
+      onVisionError('That image is too large. Choose a photo under 10 MB.')
+      return
+    }
     setScanning(true)
     clearError()
     try {
@@ -282,13 +293,16 @@ export function Chat({
         mime_type: mime,
         ...(draft.trim() ? { note: draft.trim().slice(0, 240) } : {}),
       })
+      if (!mountedRef.current) return
       setDraft('')
-      void send({ text: result.prompt, pending_id: state.pending?.id })
+      void send({ text: result.prompt })
     } catch (cause) {
+      if (!mountedRef.current) return
       if (cause instanceof RequestError && cause.code === 'UNAUTHORIZED') onUnauthorized?.()
-      else onVisionError(explain(cause))
+      else if (cause instanceof RequestError) onVisionError(explain(cause))
+      else onVisionError('Could not read that image. Upload a valid JPEG, PNG, or WebP photo.')
     } finally {
-      setScanning(false)
+      if (mountedRef.current) setScanning(false)
     }
   }
 
@@ -327,7 +341,7 @@ export function Chat({
             ? `${context.weather.temp_c}°C · ${context.weather.label} · ${context.meal_label} in ${context.city}`
             : `${context.meal_label} in ${context.city} · ${context.weather.label} (typical)`}
         </span>}
-        <h1>What are you craving?</h1>
+        <h2>What are you craving?</h2>
         <p>Give me a dish, a budget or a delivery time. You’ll review the total before ordering.</p>
         <div className="suggestions">
           {examples.map(({ Icon, text, value }) => <button key={text} disabled={busy} onClick={() => {
@@ -352,7 +366,7 @@ export function Chat({
           onAddCard={onAddCard}
           onEditCard={onEditCard}
           onViewMenu={onViewMenu}
-          onAction={action => void send({ text: action.send, pending_id: state.pending?.id })}
+          onAction={action => void send({ text: action.send })}
         />)}
       {streaming && <>
         <p className="bubble">{streaming.input}</p>

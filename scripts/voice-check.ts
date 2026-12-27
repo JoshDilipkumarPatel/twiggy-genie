@@ -6,7 +6,7 @@ const base = new URL(process.argv[2])
 assert.ok(base.protocol==='https:' || base.hostname==='127.0.0.1')
 // Synthetic microphone signal, simulated browser recognition and playback callbacks.
 // The actual web interface, commerce calls, quotes and sessions are unmodified.
-const browser=await chromium.launch({channel:'chrome',args:['--use-fake-device-for-media-stream','--use-fake-ui-for-media-stream']})
+const browser=await chromium.launch({...(process.env.PLAYWRIGHT_CHANNEL==='bundled'?{}:{channel:process.env.PLAYWRIGHT_CHANNEL??'chrome'}),args:['--use-fake-device-for-media-stream','--use-fake-ui-for-media-stream']})
 const page=await browser.newPage({viewport:{width:1320,height:860}})
 page.setDefaultTimeout(40000)
 const listMode=process.argv.includes('--list')

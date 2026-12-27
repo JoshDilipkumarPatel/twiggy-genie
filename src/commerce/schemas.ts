@@ -1,3 +1,4 @@
+import { opaqueToken } from '../shared/tokens.ts'
 import { z } from 'zod'
 
 const text = z.string().trim().min(1).max(100).regex(/^[^\x00-\x1f\x7f]+$/)
@@ -9,7 +10,7 @@ const money = z.number().positive().max(100_000)
   .refine(n => n === Math.round(n * 100) / 100, 'Use at most two decimal places')
 const version = z.int().min(0).max(2147483647)
 const key = z.string().regex(/^[A-Za-z0-9_:.~-]{1,100}$/).optional()
-const confirmation = z.string().regex(/^[A-Za-z0-9_-]{43}$/)
+const confirmation = opaqueToken
 const constraints = {
   diet: z.enum([...diet.options, 'non-veg', 'non_veg', 'vegetarian', 'egg']).optional(),
   veg: z.boolean().optional().describe('When true, narrows results to vegetarian or stricter; false never loosens profile diet'),
@@ -31,6 +32,11 @@ const filters = {
   cursor: z.int().min(0).max(100_000).optional(),
 }
 
+const customizationsSchema = z.record(
+  z.string().trim().min(1).max(32).regex(/^[a-z0-9_]+$/i),
+  z.string().trim().min(1).max(80).regex(/^[^\x00-\x1f\x7f]+$/)
+).refine(obj => Object.keys(obj).length <= 8, 'At most 8 customizations per item')
+
 export const inputs = {
   search_restaurants: z.strictObject({
     city: text.max(50).optional(), ...filters,
@@ -45,8 +51,9 @@ export const inputs = {
   add_to_cart: z.strictObject({
     ...constraints,
     dish_id: text.optional().describe('Required except for clear or a batch addition'),
-    items: z.array(z.strictObject({dish_id:text,quantity:z.int().min(1).max(20)})).min(1).max(25).optional()
+    items: z.array(z.strictObject({dish_id:text,quantity:z.int().min(1).max(20),customizations:customizationsSchema.optional()})).min(1).max(25).optional()
       .describe('Atomic additions. Use instead of dish_id and quantity, with the current expected_cart_version.'),
+    customizations: customizationsSchema.optional().describe('Optional per-item JSONB attributes (e.g. spice, cake_message, note)'),
     operation: z.enum(['add', 'set', 'remove', 'swap', 'switch', 'clear']).optional(),
     allow_split: z.boolean().optional().describe('Keep existing items when adding another restaurant. Each restaurant adds a separate ₹20 delivery.'),
     replace_dish_id: text.optional().describe('For swap only, the existing dish to remove'),
@@ -69,7 +76,7 @@ export const inputs = {
 export type ToolName = keyof typeof inputs
 export type Edit = z.infer<typeof inputs.add_to_cart>
 export type Filters = z.infer<typeof inputs.search_restaurants>
-export type Channel = 'external' | 'genie'
+export type Channel = 'external' | 'genie' | 'web'
 
 const dish = z.strictObject({
   dish_id: text, name: text, cuisine: text, diet: diet.exclude(['jain']), jain_friendly: z.boolean(),
@@ -90,7 +97,11 @@ const cart = z.strictObject({
   kitchen_note: text.optional(),
   deliveries: z.array(delivery).optional(),
   cart_version: version, restaurant_id: text.nullable(), restaurant_name: text.nullable(),
-  items: z.array(dish.extend({ quantity: z.int().positive(), line_total_paise: z.int().positive() })),
+  items: z.array(dish.extend({
+    quantity: z.int().positive(),
+    line_total_paise: z.int().positive(),
+    customizations: customizationsSchema.optional(),
+  })),
   subtotal_paise: z.int().nonnegative(), fees_paise: z.int().nonnegative(),
   total_paise: z.int().nonnegative(), total_inr: z.number().nonnegative(),
   eta_minutes: z.int().positive().nullable(), eligible: z.boolean(), issues: z.array(text),
@@ -98,19 +109,24 @@ const cart = z.strictObject({
   active_diet: diet.optional(), active_allergens: z.array(text).optional(),
 })
 const status = z.enum(['PLACED', 'ACCEPTED', 'PREPARING', 'OUT_FOR_DELIVERY', 'DELIVERED', 'CANCELLED'])
+const paymentMethod = z.enum(['cod', 'upi_on_delivery', 'simulated_wallet'])
+const paymentStatus = z.enum(['PENDING_ON_DELIVERY', 'COLLECTED', 'VOIDED'])
 const order = z.strictObject({
   order_id: z.uuid(), kitchen_note: text.optional(), status, total_paise: z.int().positive(), total_inr: z.number().positive(),
   eta_minutes: z.int().positive(), restaurant_id: text, restaurant_name: text,
   placed_at: z.iso.datetime(),
+  payment_method: paymentMethod.optional(),
+  payment_status: paymentStatus.optional(),
+  paid_at: z.iso.datetime().nullable().optional(),
   fees_paise: z.int().nonnegative().optional(),
   items: z.array(z.strictObject({
-    name:text,quantity:z.int().positive(),price_paise:z.int().positive()
+    name:text,quantity:z.int().positive(),price_paise:z.int().positive(),customizations:customizationsSchema.optional()
   })).optional(),
   history: z.array(z.strictObject({ status, occurred_at: z.iso.datetime() })),
 })
 const next_cursor = z.int().nonnegative().nullable()
 const diagnosis = z.strictObject({
-  reason: z.enum(['missing_restaurant', 'missing_dish', 'closed', 'diet_or_allergens', 'other_filters', 'budget', 'available']),
+  reason: z.enum(['missing_restaurant', 'missing_dish', 'closed', 'diet_or_allergens', 'eta', 'other_filters', 'budget', 'available']),
   price_scope: z.enum(['target', 'city']),
   minimum_total_paise: z.int().positive().nullable(),
   affordable_quantity: z.int().min(0).max(20),
@@ -118,12 +134,14 @@ const diagnosis = z.strictObject({
 export type Diagnosis = z.infer<typeof diagnosis>
 export const outputs = {
   search_restaurants: z.strictObject({ restaurants: z.array(restaurant), next_cursor, diagnosis: diagnosis.optional(),
-    correction:text.optional().describe('Suggested spelling only. Ask the user to select a dish before adding it.') }),
-  get_menu: z.strictObject({ restaurant_id: text, name: text, dishes: z.array(dish), next_cursor }),
+    correction:text.optional().describe('Eligible spelling correction whose matches are returned here; confirm with the user before adding.'),
+    restaurant_correction:text.optional().describe('Suggested open restaurant spelling correction (never auto-switched).') }),
+  get_menu: z.strictObject({ restaurant_id: text, name: text, dishes: z.array(dish), next_cursor,
+    correction:text.optional().describe('Eligible dish spelling correction within this menu.') }),
   add_to_cart: cart,
   view_cart: cart,
   preview_order: z.strictObject({
-    cart, confirmation_id: confirmation, expires_at: z.iso.datetime(),
+    cart, payment_method: paymentMethod.optional(), confirmation_id: confirmation, expires_at: z.iso.datetime(),
     requires_second_confirmation: z.boolean(), high_value_confirmation_id: confirmation.optional(),
   }),
   place_order: order.extend({ additional_orders: z.array(order).optional() }),

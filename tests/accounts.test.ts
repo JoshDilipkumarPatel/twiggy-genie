@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
 import { pool } from '../src/db.ts'
 import { parseDatabaseConfig } from '../src/db.ts'
-import { authenticate, createUser, evalProfile, getProfile, issue, login, register, revoke, tokenDigest, updateProfile } from '../src/accounts.ts'
+import { authenticate, cleanup, createUser, evalProfile, getProfile, issue, login, register, registerDemo, revoke, tokenDigest, updateProfile } from '../src/accounts.ts'
 import { CANONICAL_ALLERGENS, normalizeAllergens, paise } from '../src/policy.ts'
 
 assert.equal(process.env.NODE_ENV, 'test')
@@ -86,4 +86,40 @@ test('password login, restricted audiences, revocation cascades to internal MCP 
   await assert.rejects(authenticate(web,['web']),/UNAUTHORIZED/)
   await assert.rejects(authenticate(internal,['genie']),/UNAUTHORIZED/)
   await pool.query('DELETE FROM users WHERE id=$1',[id])
+})
+
+test('cleanup deletes expired eval/demo users, credentials, previews and request_keys while keeping active rows', async () => {
+  const expiredEval = await createUser(input)
+  const expiredDemo = await registerDemo({ profile: { ...input, address: 'Fictional road', latitude: 12.97, longitude: 77.59 } })
+  const activeDemo = await registerDemo({ profile: { ...input, address: 'Fictional road', latitude: 12.97, longitude: 77.59 } })
+  const expiredToken = await issue(activeDemo, 'web')
+  const activeToken = await issue(activeDemo, 'web')
+
+  await pool.query("UPDATE users SET expires_at = now() - interval '2 minutes' WHERE id = ANY($1::uuid[])", [[expiredEval, expiredDemo]])
+  await pool.query("UPDATE credentials SET expires_at = now() - interval '2 minutes' WHERE token_hash = $1", [tokenDigest(expiredToken)])
+  await pool.query(
+    `INSERT INTO previews(user_id, confirmation_hash, channel, cart_version, policy_version, snapshot_hash, snapshot, total_paise, expires_at)
+     VALUES ($1, $2, 'web', 1, 1, 'h', '{}'::jsonb, 10000, now() - interval '2 days')`,
+    [activeDemo, tokenDigest('stale-preview-' + randomUUID())]
+  )
+  await pool.query(
+    `INSERT INTO request_keys(user_id, action, key, request_hash, created_at)
+     VALUES ($1, 'cart', $2, 'h', now() - interval '2 days')`,
+    [activeDemo, 'old-key-' + randomUUID()]
+  )
+
+  await cleanup()
+
+  const { rows: remainingUsers } = await pool.query<{ id: string }>(
+    'SELECT id FROM users WHERE id = ANY($1::uuid[])',
+    [[expiredEval, expiredDemo, activeDemo]]
+  )
+  assert.deepEqual(remainingUsers.map(r => r.id), [activeDemo])
+  await assert.rejects(authenticate(expiredToken, ['web']), /UNAUTHORIZED/)
+  assert.equal((await authenticate(activeToken, ['web'])).user_id, activeDemo)
+  const { rows: stalePreviews } = await pool.query('SELECT 1 FROM previews WHERE user_id = $1', [activeDemo])
+  assert.equal(stalePreviews.length, 0)
+  const { rows: staleKeys } = await pool.query('SELECT 1 FROM request_keys WHERE user_id = $1', [activeDemo])
+  assert.equal(staleKeys.length, 0)
+  await pool.query('DELETE FROM users WHERE id = $1', [activeDemo])
 })

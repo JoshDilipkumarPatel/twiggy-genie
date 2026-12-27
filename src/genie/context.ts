@@ -1,3 +1,4 @@
+import { runtime } from '../config.ts'
 import { cities } from '../data/config.ts'
 import { pool } from '../db.ts'
 import { Fault } from '../errors.ts'
@@ -27,8 +28,11 @@ export type ContextSuggestion = {
   }
 }
 
+import { boundedJson } from '../http-utils.ts'
+
 const WEATHER_TTL_MS = 30 * 60 * 1000
 const weatherCache = new Map<string, { value: CityWeather; expiresAt: number }>()
+const weatherInFlight = new Map<string, Promise<CityWeather>>()
 
 // Deterministic seasonal fallback per city (used in offline/test mode or if Open-Meteo is unreachable).
 const FALLBACK_WEATHER: Record<string, { temp_c: number; condition: WeatherCondition; label: string }> = {
@@ -80,46 +84,59 @@ export async function getCityWeather(city: string, lat: number, lon: number): Pr
   const cached = weatherCache.get(key)
   if (cached && cached.expiresAt > Date.now()) return cached.value
 
+  const existing = weatherInFlight.get(key)
+  if (existing) return existing
+
   const fallbackMeta = FALLBACK_WEATHER[key] ?? { temp_c: 26, condition: 'pleasant' as const, label: 'Pleasant' }
   const fallback: CityWeather = { city, ...fallbackMeta, source: 'fallback' }
 
-  if (process.env.NODE_ENV === 'test' || process.env.TWIGGY_WEATHER_OFFLINE === '1') {
+  if (runtime.offlineWeather) {
     weatherCache.set(key, { value: fallback, expiresAt: Date.now() + WEATHER_TTL_MS })
     return fallback
   }
 
-  try {
-    const url = new URL('https://api.open-meteo.com/v1/forecast')
-    url.searchParams.set('latitude', lat.toFixed(4))
-    url.searchParams.set('longitude', lon.toFixed(4))
-    url.searchParams.set('current', 'temperature_2m,weather_code')
-    const response = await fetch(url, {
-      method: 'GET',
-      redirect: 'error',
-      signal: AbortSignal.timeout(2500),
-      headers: { Accept: 'application/json' },
-    })
-    if (!response.ok) throw new Error('weather_http_' + response.status)
-    const data = (await response.json()) as {
-      current?: { temperature_2m?: unknown; weather_code?: unknown }
+  const task = (async () => {
+    try {
+      const url = new URL('https://api.open-meteo.com/v1/forecast')
+      url.searchParams.set('latitude', lat.toFixed(4))
+      url.searchParams.set('longitude', lon.toFixed(4))
+      url.searchParams.set('current', 'temperature_2m,weather_code')
+      const response = await fetch(url, {
+        method: 'GET',
+        redirect: 'error',
+        signal: AbortSignal.timeout(2500),
+        headers: { Accept: 'application/json' },
+      })
+      if (!response.ok) throw new Error('weather_http_' + response.status)
+      const data = (await boundedJson(response, 16_384)) as {
+        current?: { temperature_2m?: unknown; weather_code?: unknown }
+      }
+      const temp = Number(data.current?.temperature_2m)
+      const code = Number(data.current?.weather_code)
+      if (!Number.isFinite(temp) || !Number.isFinite(code)) throw new Error('weather_payload')
+      const classified = classifyWmo(temp, code)
+      const value: CityWeather = {
+        city,
+        temp_c: Math.round(temp),
+        condition: classified.condition,
+        label: classified.label,
+        source: 'live',
+      }
+      if (weatherCache.size > 32) {
+        for (const [k, v] of weatherCache) if (v.expiresAt <= Date.now()) weatherCache.delete(k)
+      }
+      weatherCache.set(key, { value, expiresAt: Date.now() + WEATHER_TTL_MS })
+      return value
+    } catch {
+      const stale = cached?.value ?? fallback
+      weatherCache.set(key, { value: stale, expiresAt: Date.now() + 5 * 60 * 1000 })
+      return stale
+    } finally {
+      weatherInFlight.delete(key)
     }
-    const temp = Number(data.current?.temperature_2m)
-    const code = Number(data.current?.weather_code)
-    if (!Number.isFinite(temp) || !Number.isFinite(code)) throw new Error('weather_payload')
-    const classified = classifyWmo(temp, code)
-    const value: CityWeather = {
-      city,
-      temp_c: Math.round(temp),
-      condition: classified.condition,
-      label: classified.label,
-      source: 'live',
-    }
-    weatherCache.set(key, { value, expiresAt: Date.now() + WEATHER_TTL_MS })
-    return value
-  } catch {
-    weatherCache.set(key, { value: fallback, expiresAt: Date.now() + 5 * 60 * 1000 })
-    return fallback
-  }
+  })()
+  weatherInFlight.set(key, task)
+  return task
 }
 
 export function buildContextSuggestion(
@@ -129,7 +146,7 @@ export function buildContextSuggestion(
 ): ContextSuggestion {
   const dietWord =
     profile.diet === 'jain' ? 'jain ' : profile.diet === 'veg' ? 'vegetarian ' : profile.diet === 'eggetarian' ? 'eggetarian ' : ''
-  const cap = Math.max(150, Math.min(Math.floor(profile.budget_inr), 400))
+  const cap = Math.max(1, Math.min(Math.floor(profile.budget_inr), 400))
   const label = mealLabel(mealSlot)
 
   const mealForFilter =

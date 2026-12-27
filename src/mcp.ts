@@ -1,3 +1,4 @@
+import { OPAQUE_TOKEN_RE } from './shared/tokens.ts'
 import type { Express } from 'express'
 import { Server } from '@modelcontextprotocol/sdk/server/index.js'
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js'
@@ -13,11 +14,11 @@ import {
   type Tool,
 } from '@modelcontextprotocol/sdk/types.js'
 import { z } from 'zod'
-import { authenticate, createUser, evalProfile, getProfile, issue } from './accounts.ts'
+import { authenticate, getProfile } from './accounts.ts'
 import { inputs, listUserOrders, outputs, runTool, type Channel, type ToolName } from './commerce/index.ts'
 import { Fault } from './errors.ts'
 import { registerOAuth } from './oauth.ts'
-import { allowedOrigins, limit, localOrigin, origin } from './web-auth.ts'
+import { getAllowedMcpOrigins, isInternalMcpRequest, limit, localOrigin, origin, redactLogText } from './app.ts'
 
 const descriptions: Record<ToolName, string> = {
   search_restaurants:
@@ -172,6 +173,11 @@ function errorPayload(
           : 'Check the advertised input schema and resubmit valid fields.',
         ...(merge() ? { details: merge() } : {}),
       }
+    case 'INSUFFICIENT_SCOPE':
+      return {
+        code,
+        recovery: 'This credential lacks the required OAuth scope (mcp:read for reads, mcp:order for cart/order mutations). Re-authorize with the required scope.',
+      }
     case 'SERVICE_ERROR':
       return {
         code,
@@ -228,8 +234,14 @@ const MCP_PROMPTS = [
 ]
 
 // Each request gets its own authenticated principal and a stateless SDK transport.
-function createMcp(userId: string, channel: Channel, scope = 'mcp:read mcp:order', enforceOrderScope = false) {
-  const scopes = scope.split(/\s+/)
+const MUTATING_TOOLS = new Set(['add_to_cart', 'preview_order', 'place_order', 'cancel_order'])
+const READ_TOOLS = new Set(['search_restaurants', 'get_menu', 'view_cart', 'track_order'])
+
+function createMcp(userId: string, channel: Channel, scope = 'mcp:read mcp:order') {
+  const scopes = new Set(scope.split(/\s+/).filter(Boolean))
+  const requireScope = (needed: 'mcp:read' | 'mcp:order') => {
+    if (!scopes.has(needed)) throw new Fault('INSUFFICIENT_SCOPE', 403)
+  }
   const server = new Server(
     { name: 'twiggy-genie', version: '0.1.0' },
     { capabilities: { tools: {}, resources: {}, prompts: {} } }
@@ -237,6 +249,9 @@ function createMcp(userId: string, channel: Channel, scope = 'mcp:read mcp:order
   server.setRequestHandler(ListToolsRequestSchema, () => ({ tools }))
   server.setRequestHandler(ListResourcesRequestSchema, () => ({ resources: MCP_RESOURCES }))
   server.setRequestHandler(ReadResourceRequestSchema, async ({ params }) => {
+    if (!scopes.has('mcp:read')) {
+      throw new McpError(ErrorCode.InvalidRequest, 'INSUFFICIENT_SCOPE: mcp:read required')
+    }
     if (params.uri === 'twiggy://profile/limits') {
       const p = await getProfile(userId)
       const safe = {
@@ -253,18 +268,41 @@ function createMcp(userId: string, channel: Channel, scope = 'mcp:read mcp:order
       return { contents: [{ uri: params.uri, mimeType: 'application/json', text: JSON.stringify(cart) }] }
     }
     if (params.uri === 'twiggy://orders/active') {
-      const orders = (await listUserOrders(userId)).slice(0, 5)
+      const orders = (await listUserOrders(userId))
+        .filter(o => !['DELIVERED', 'CANCELLED'].includes(o.status))
+        .slice(0, 5)
       return { contents: [{ uri: params.uri, mimeType: 'application/json', text: JSON.stringify({ orders }) }] }
     }
     throw new McpError(ErrorCode.InvalidParams, 'Unknown resource URI')
   })
   server.setRequestHandler(ListPromptsRequestSchema, () => ({ prompts: MCP_PROMPTS }))
+  const cleanPromptArg = (raw: unknown, maxLen: number) =>
+    String(raw ?? '')
+      .normalize('NFKC')
+      .replace(/[\x00-\x1f\x7f"\\`<>]/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim()
+      .slice(0, maxLen)
+  const cleanPromptInt = (raw: unknown, min: number, max: number) => {
+    const n = Number(String(raw ?? '').trim())
+    if (!Number.isInteger(n) || n < min || n > max) {
+      throw new McpError(ErrorCode.InvalidParams, 'Invalid numeric prompt argument')
+    }
+    return n
+  }
   server.setRequestHandler(GetPromptRequestSchema, ({ params }) => {
+    if (!scopes.has('mcp:read')) {
+      throw new McpError(ErrorCode.InvalidRequest, 'INSUFFICIENT_SCOPE: mcp:read required')
+    }
     const args = params.arguments ?? {}
     if (params.name === 'order-within-budget') {
-      const craving = String(args.craving ?? '').trim() || 'something tasty'
-      const budget = args.max_budget_inr ? ` under ₹${args.max_budget_inr}` : ''
-      const eta = args.max_eta_minutes ? ` within ${args.max_eta_minutes} minutes` : ''
+      const craving = cleanPromptArg(args.craving, 80) || 'something tasty'
+      const budget = args.max_budget_inr !== undefined && String(args.max_budget_inr).trim() !== ''
+        ? ` under ₹${cleanPromptInt(args.max_budget_inr, 1, 100000)}`
+        : ''
+      const eta = args.max_eta_minutes !== undefined && String(args.max_eta_minutes).trim() !== ''
+        ? ` within ${cleanPromptInt(args.max_eta_minutes, 1, 180)} minutes`
+        : ''
       return {
         description: 'Safe guarded ordering flow',
         messages: [
@@ -272,15 +310,22 @@ function createMcp(userId: string, channel: Channel, scope = 'mcp:read mcp:order
             role: 'user',
             content: {
               type: 'text',
-              text: `Read twiggy://profile/limits, search open restaurants for "${craving}"${budget}${eta}, add the best safe match to cart, and call preview_order. Wait for explicit human confirmation before calling place_order.`,
+              text: `Read twiggy://profile/limits, search open restaurants for ${JSON.stringify(craving)}${budget}${eta}, add the best safe match to cart, and call preview_order. Wait for explicit human confirmation before calling place_order.`,
             },
           },
         ],
       }
     }
     if (params.name === 'safe-meal-discovery') {
-      const meal = String(args.meal_type ?? 'dinner')
-      const spice = args.spice ? ` with ${args.spice} spice` : ''
+      const mealRaw = cleanPromptArg(args.meal_type, 24).toLowerCase()
+      if (!mealRaw || !['breakfast', 'lunch', 'snack', 'dinner', 'dessert', 'light meal'].includes(mealRaw)) {
+        throw new McpError(ErrorCode.InvalidParams, 'meal_type must be one of breakfast, lunch, snack, dinner, dessert, light meal')
+      }
+      const spiceRaw = cleanPromptArg(args.spice, 16).toLowerCase()
+      if (spiceRaw && !['mild', 'medium', 'hot'].includes(spiceRaw)) {
+        throw new McpError(ErrorCode.InvalidParams, 'spice must be one of mild, medium, hot')
+      }
+      const spice = spiceRaw ? ` with ${spiceRaw} spice` : ''
       return {
         description: 'Read-only safe meal discovery',
         messages: [
@@ -288,7 +333,7 @@ function createMcp(userId: string, channel: Channel, scope = 'mcp:read mcp:order
             role: 'user',
             content: {
               type: 'text',
-              text: `Using read-only tools only, suggest 3 eligible ${meal} options${spice} respecting twiggy://profile/limits. Do not call add_to_cart or preview_order.`,
+              text: `Using read-only tools only, suggest 3 eligible ${mealRaw} options${spice} respecting twiggy://profile/limits. Do not call add_to_cart or preview_order.`,
             },
           },
         ],
@@ -296,18 +341,14 @@ function createMcp(userId: string, channel: Channel, scope = 'mcp:read mcp:order
     }
     throw new McpError(ErrorCode.InvalidParams, 'Unknown prompt')
   })
-const MUTATING_TOOLS = new Set(['add_to_cart', 'preview_order', 'place_order', 'cancel_order'])
   server.setRequestHandler(CallToolRequestSchema, async ({ params }) => {
     if (!Object.hasOwn(inputs, params.name)) {
       throw new McpError(ErrorCode.InvalidParams, 'Unknown tool')
     }
-    if (enforceOrderScope && MUTATING_TOOLS.has(params.name) && !scopes.includes('mcp:order')) {
-      return {
-        isError: true,
-        content: [{ type: 'text', text: JSON.stringify(errorPayload('INSUFFICIENT_SCOPE')) }],
-      }
-    }
     try {
+      if (MUTATING_TOOLS.has(params.name)) requireScope('mcp:order')
+      else if (READ_TOOLS.has(params.name)) requireScope('mcp:read')
+      else throw new Fault('INSUFFICIENT_SCOPE', 403)
       const result = await runTool(userId, params.name as ToolName, params.arguments ?? {}, channel)
       return { content: [{ type: 'text', text: JSON.stringify(result) }], structuredContent: result }
     } catch (error) {
@@ -318,7 +359,7 @@ const MUTATING_TOOLS = new Set(['add_to_cart', 'preview_order', 'place_order', '
           tool: params.name,
           error_name: err?.name ?? 'UnknownError',
           pg_code: typeof err?.code === 'string' ? err.code : undefined,
-          message: String(err?.message ?? '').slice(0, 200),
+          message: redactLogText(String(err?.message ?? '')).slice(0, 200),
         }))
       }
       const code = error instanceof Fault ? error.code : 'SERVICE_ERROR'
@@ -332,23 +373,14 @@ const MUTATING_TOOLS = new Set(['add_to_cart', 'preview_order', 'place_order', '
   return server
 }
 
-const inspectorOrigins = new Set([
-  ...allowedOrigins,
-  ...(process.env.MCP_ALLOW_LOCAL_INSPECTOR === '0' ? [] : ['http://localhost:6274', 'http://127.0.0.1:6274']),
-])
-
 export function registerMcp(app: Express) {
-  registerOAuth(app, inspectorOrigins)
-  app.post('/api/eval/token', limit(90), async (req, res) => {
-    if (!req.is('application/json')) throw new Fault('JSON_REQUIRED', 415)
-    const user = await createUser(evalProfile.parse(req.body))
-    res.json({ token: await issue(user, 'mcp') })
-  })
-
+  const mcpOrigins = getAllowedMcpOrigins()
+  const externalMcpLimit = limit(180)
+  registerOAuth(app, mcpOrigins)
   app.all('/mcp', async (req, res) => {
     const from = req.get('Origin')
     if (from) {
-      if (!inspectorOrigins.has(from)) throw new Fault('INVALID_ORIGIN', 403)
+      if (!mcpOrigins.has(from)) throw new Fault('INVALID_ORIGIN', 403)
       res.vary('Origin')
       res.set({
         'Access-Control-Allow-Origin': from,
@@ -363,20 +395,28 @@ export function registerMcp(app: Express) {
       res.status(204).end()
       return
     }
-    const token = /^Bearer\s+([\w-]{43})\s*$/i.exec(req.get('Authorization') ?? '')?.[1]
-    const internal = origin !== localOrigin && req.headers.host === new URL(localOrigin).host
+    const token = /^Bearer\s+(\S+)\s*$/i.exec(req.get('Authorization') ?? '')?.[1]
+    if (!token || !OPAQUE_TOKEN_RE.test(token)) throw new Fault('UNAUTHORIZED', 401)
+    const internal = isInternalMcpRequest(req)
     const actor = await authenticate(token, internal ? ['genie']
       : origin === localOrigin ? ['mcp', 'assistant', 'genie'] : ['mcp', 'assistant'])
+    if (actor.audience !== 'genie') {
+      const blocked = await new Promise<boolean>((resolve, reject) => {
+        res.once('finish', () => resolve(true))
+        externalMcpLimit(req, res, err => (err ? reject(err) : resolve(false)))
+      })
+      if (blocked || res.writableEnded) return
+    }
     if (req.method !== 'POST') {
       res.set('Allow', 'POST, OPTIONS').status(405).end()
       return
     }
     if (!req.is('application/json')) throw new Fault('JSON_REQUIRED', 415)
+    if (Array.isArray(req.body)) throw new Fault('INVALID_JSON', 400)
     const server = createMcp(
       actor.user_id,
       actor.audience === 'genie' ? 'genie' : 'external',
-      actor.scope,
-      actor.audience === 'assistant'
+      actor.scope
     )
     const transport = new StreamableHTTPServerTransport({
       sessionIdGenerator: undefined,

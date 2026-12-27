@@ -1,7 +1,7 @@
 import { generateAction } from './local-ranker.ts'
 import { Fault } from '../errors.ts'
 import type { CallTool } from '../mcp-client.ts'
-import type { Emit } from './planner.ts'
+import type { Emit } from './parser.ts'
 import type { Candidate } from './recovery.ts'
 import type { Edit, Filters, Preview } from '../commerce/schemas.ts'
 
@@ -46,7 +46,7 @@ export function constrainedTools(text:string, emit:Emit, select:SelectAction) {
       let eligible = options.slice(0, 5)
       let observation = 'search_restaurants returned these eligible matches. Inspect with get_menu or select with add_to_cart.'
       for (let step = 0; step < 2; step++) {
-        const rows = eligible.map(({r,d}) => [r.restaurant_id,d.dish_id,d.name,d.total_inr,d.eta_minutes,d.rating].join(' '))
+        const rows = eligible.map(({r,d}) => [r.restaurant_id, d.dish_id, JSON.stringify(d.name), d.total_inr, d.eta_minutes, d.rating].join(' '))
         const actions: Action[] = []
         if (!step) for (const id of new Set(eligible.map(x => x.r.restaurant_id))) {
           actions.push({name:'get_menu', args:{restaurant_id:id}})

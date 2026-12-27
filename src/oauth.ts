@@ -1,3 +1,7 @@
+import { runtime } from './config.ts'
+import { cspDirectives } from './security-headers.ts'
+import helmet from 'helmet'
+import { opaqueToken } from './shared/tokens.ts'
 import { createHash, createHmac, randomBytes, timingSafeEqual } from 'node:crypto'
 import { parseCookie } from 'cookie'
 import express, { type Express } from 'express'
@@ -5,9 +9,19 @@ import { z } from 'zod'
 import { authenticate, getProfile, issueWithParentHash, tokenDigest } from './accounts.ts'
 import { pool, tx } from './db.ts'
 import { Fault } from './errors.ts'
-import { limit, origin } from './web-auth.ts'
+import { limit, origin } from './app.ts'
 
-const CSRF_SECRET = randomBytes(32)
+const RAW_OAUTH_MAX = Number(process.env.OAUTH_MAX_CLIENTS?.trim() || 1000)
+const MAX_OAUTH_CLIENTS = Number.isFinite(RAW_OAUTH_MAX) ? Math.max(50, Math.min(100_000, Math.trunc(RAW_OAUTH_MAX))) : 1000
+const CSRF_TTL_MS = 10 * 60 * 1000
+const CSRF_SECRET = (() => {
+  const configured = process.env.OAUTH_CSRF_SECRET?.trim()
+  if (configured && configured.length >= 32) return Buffer.from(configured, 'utf8')
+  if (runtime.production) {
+    console.warn(JSON.stringify({ event: 'oauth_ephemeral_csrf_secret', note: 'Set OAUTH_CSRF_SECRET (>=32 chars) for restart/multi-replica safety.' }))
+  }
+  return randomBytes(32)
+})()
 const ALLOWED_SCOPES = new Set(['mcp:read', 'mcp:order'])
 
 const registerSchema = z.object({
@@ -31,7 +45,7 @@ const authorizeQuerySchema = z.object({
 
 const tokenBodySchema = z.object({
   grant_type: z.literal('authorization_code'),
-  code: z.string().regex(/^[A-Za-z0-9_-]{43}$/),
+  code: opaqueToken,
   redirect_uri: z.string().trim().min(8).max(300),
   client_id: z.string().trim().min(8).max(80),
   code_verifier: z.string().regex(/^[A-Za-z0-9._~-]{43,128}$/),
@@ -60,18 +74,43 @@ function escapeHtml(text: string): string {
     .replaceAll("'", '&#39;')
 }
 
-function normalizeScope(raw?: string): string {
-  const parts = (raw ?? 'mcp:read mcp:order').split(/\s+/).filter(s => ALLOWED_SCOPES.has(s))
-  return parts.length ? [...new Set(parts)].join(' ') : 'mcp:read mcp:order'
+function normalizeScope(raw?: string): string | null {
+  if (raw === undefined) return 'mcp:read mcp:order'
+  const parts = raw.trim().split(/\s+/).filter(Boolean)
+  if (!parts.length || parts.some(s => !ALLOWED_SCOPES.has(s))) return null
+  return [...ALLOWED_SCOPES].filter(s => parts.includes(s)).join(' ')
 }
 
-function signCsrf(sessionHash: string, clientId: string, redirectUri: string, challenge: string, scope: string): string {
-  return createHmac('sha256', CSRF_SECRET)
-    .update(JSON.stringify([sessionHash, clientId, redirectUri, challenge, scope]))
+function signCsrf(
+  sessionHash: string,
+  clientId: string,
+  redirectUri: string,
+  challenge: string,
+  scope: string,
+  state = '',
+  issuedAt = Date.now()
+): string {
+  const mac = createHmac('sha256', CSRF_SECRET)
+    .update(JSON.stringify([sessionHash, clientId, redirectUri, challenge, scope, state, issuedAt]))
     .digest('base64url')
+  return `${issuedAt}.${mac}`
 }
 
-function verifyCsrf(actual: string, expected: string): boolean {
+function verifyCsrf(
+  actual: string,
+  sessionHash: string,
+  clientId: string,
+  redirectUri: string,
+  challenge: string,
+  scope: string,
+  state = ''
+): boolean {
+  const dot = actual.indexOf('.')
+  if (dot <= 0) return false
+  const issuedAt = Number(actual.slice(0, dot))
+  const now = Date.now()
+  if (!Number.isSafeInteger(issuedAt) || issuedAt > now + 5_000 || now - issuedAt > CSRF_TTL_MS) return false
+  const expected = signCsrf(sessionHash, clientId, redirectUri, challenge, scope, state, issuedAt)
   const a = Buffer.from(actual)
   const b = Buffer.from(expected)
   return a.length === b.length && timingSafeEqual(a, b)
@@ -102,11 +141,14 @@ function consentHtml(body: string): string {
 }
 
 function setConsentCsp(res: express.Response, formOrigin?: string) {
-  const formAction = formOrigin ? `'self' ${formOrigin}` : `'self'`
-  res.set(
-    'Content-Security-Policy',
-    `default-src 'self'; script-src 'self'; style-src 'self' 'sha256-${CONSENT_STYLE_HASH}'; font-src 'self'; img-src 'self' data:; form-action ${formAction}; frame-ancestors 'none'`
-  )
+  const directives = {
+    ...cspDirectives,
+    formAction: formOrigin ? ["'self'", formOrigin] : ["'self'"],
+    styleSrc: ["'self'", "'sha256-" + CONSENT_STYLE_HASH + "'"]
+  }
+  helmet.contentSecurityPolicy({ useDefaults:false, directives })(res.req, res, error => {
+    if (error) throw error
+  })
 }
 
 export function registerOAuth(app: Express, corsOrigins: Set<string> = new Set()) {
@@ -130,6 +172,7 @@ export function registerOAuth(app: Express, corsOrigins: Set<string> = new Set()
 
   for (const [path, methods] of [
     ['/.well-known/oauth-protected-resource', 'GET, OPTIONS'],
+    ['/.well-known/oauth-protected-resource/mcp', 'GET, OPTIONS'],
     ['/.well-known/oauth-authorization-server', 'GET, OPTIONS'],
     ['/oauth/register', 'POST, OPTIONS'],
     ['/oauth/token', 'POST, OPTIONS'],
@@ -139,7 +182,7 @@ export function registerOAuth(app: Express, corsOrigins: Set<string> = new Set()
     })
   }
 
-  app.get('/.well-known/oauth-protected-resource', (req, res) => {
+  const protectedResourceMetadata = (req: express.Request, res: express.Response) => {
     if (applyOAuthCors(req, res, 'GET, OPTIONS')) return
     res.json({
       resource: origin + '/mcp',
@@ -147,7 +190,9 @@ export function registerOAuth(app: Express, corsOrigins: Set<string> = new Set()
       bearer_methods_supported: ['header'],
       scopes_supported: [...ALLOWED_SCOPES],
     })
-  })
+  }
+  app.get('/.well-known/oauth-protected-resource', protectedResourceMetadata)
+  app.get('/.well-known/oauth-protected-resource/mcp', protectedResourceMetadata)
 
   app.get('/.well-known/oauth-authorization-server', (req, res) => {
     if (applyOAuthCors(req, res, 'GET, OPTIONS')) return
@@ -164,19 +209,44 @@ export function registerOAuth(app: Express, corsOrigins: Set<string> = new Set()
     })
   })
 
-  app.post('/oauth/register', limit(20), async (req, res) => {
+  app.post('/oauth/register', (req, res, next) => {
     if (applyOAuthCors(req, res, 'POST, OPTIONS')) return
+    next()
+  }, limit(10), async (req, res) => {
     if (!req.is('application/json')) throw new Fault('JSON_REQUIRED', 415)
     const parsed = registerSchema.parse(req.body)
     if (!parsed.redirect_uris.every(isAllowedRedirectUri)) {
       res.status(400).json({ error: 'invalid_redirect_uri' })
       return
     }
-    const clientId = 'twg_' + randomBytes(16).toString('base64url')
-    await pool.query(
-      'INSERT INTO oauth_clients(client_id, client_name, redirect_uris) VALUES ($1, $2, $3)',
-      [clientId, parsed.client_name, parsed.redirect_uris]
-    )
+    const clientId = await tx(async db => {
+      await db.query('SELECT pg_advisory_xact_lock(7894125)')
+      const { rows: [stats] } = await db.query<{ total: number }>('SELECT count(*)::int AS total FROM oauth_clients')
+      if ((stats?.total ?? 0) >= MAX_OAUTH_CLIENTS) {
+        await db.query(
+          `DELETE FROM oauth_clients
+            WHERE client_id IN (
+              SELECT c.client_id FROM oauth_clients c
+               WHERE c.last_used_at < now() - interval '1 hour'
+                 AND NOT EXISTS (SELECT 1 FROM oauth_codes oc WHERE oc.client_id = c.client_id AND oc.expires_at > now())
+               ORDER BY c.last_used_at ASC
+               LIMIT 10
+            )`
+        )
+        const { rows: [after] } = await db.query<{ total: number }>('SELECT count(*)::int AS total FROM oauth_clients')
+        if ((after?.total ?? 0) >= MAX_OAUTH_CLIENTS) return null
+      }
+      const id = 'twg_' + randomBytes(16).toString('base64url')
+      await db.query(
+        'INSERT INTO oauth_clients(client_id, client_name, redirect_uris) VALUES ($1, $2, $3)',
+        [id, parsed.client_name, parsed.redirect_uris]
+      )
+      return id
+    })
+    if (!clientId) {
+      res.status(503).json({ error: 'client_registry_full' })
+      return
+    }
     res.status(201).json({
       client_id: clientId,
       client_name: parsed.client_name,
@@ -218,13 +288,20 @@ export function registerOAuth(app: Express, corsOrigins: Set<string> = new Set()
     }
     const profile = await getProfile(userId)
     const scope = normalizeScope(q.scope)
-    const csrf = signCsrf(tokenDigest(session!), q.client_id, q.redirect_uri, q.code_challenge, scope)
-    setConsentCsp(res, new URL(q.redirect_uri).origin)
+    if (!scope) {
+      setConsentCsp(res)
+      res.status(400).send(consentHtml('<h1>Invalid scope</h1><p>Supported scopes are <code>mcp:read</code> and <code>mcp:order</code>.</p>'))
+      return
+    }
+    const redirectOrigin = new URL(q.redirect_uri).origin
+    const csrf = signCsrf(tokenDigest(session!), q.client_id, q.redirect_uri, q.code_challenge, scope, q.state ?? '')
+    setConsentCsp(res, redirectOrigin)
     res.set('Content-Type', 'text/html; charset=utf-8').send(
       consentHtml(`
         <h1>Connect ${escapeHtml(client.client_name)}</h1>
         <p>This MCP assistant requests access to browse menus, manage your cart, and place orders using your server-enforced profile guardrails.</p>
         <div class="box">
+          <strong>Redirect target:</strong> ${escapeHtml(redirectOrigin)}<br/>
           <strong>Protected profile (${escapeHtml(String(profile.city))})</strong><br/>
           Diet: ${escapeHtml(String(profile.diet))} · Budget: ₹${escapeHtml(String(profile.budget))}<br/>
           Allergens: ${escapeHtml((profile.allergens as string[]).join(', ') || 'None listed')}<br/>
@@ -263,10 +340,13 @@ export function registerOAuth(app: Express, corsOrigins: Set<string> = new Set()
     }
     const f = body.data
     const scope = normalizeScope(f.scope)
+    if (!scope) {
+      res.status(400).json({ error: 'invalid_scope' })
+      return
+    }
     const session = parseCookie(req.headers.cookie ?? '').twiggy_session
     const actor = await authenticate(session, ['web'])
-    const expectedCsrf = signCsrf(tokenDigest(session!), f.client_id, f.redirect_uri, f.code_challenge, scope)
-    if (!verifyCsrf(f.csrf, expectedCsrf)) {
+    if (!verifyCsrf(f.csrf, tokenDigest(session!), f.client_id, f.redirect_uri, f.code_challenge, scope, f.state ?? '')) {
       res.status(403).json({ error: 'invalid_csrf' })
       return
     }
@@ -295,8 +375,10 @@ export function registerOAuth(app: Express, corsOrigins: Set<string> = new Set()
     res.redirect(302, target.toString())
   })
 
-  app.post('/oauth/token', limit(30), express.urlencoded({ extended: false, limit: '8kb' }), async (req, res) => {
+  app.post('/oauth/token', (req, res, next) => {
     if (applyOAuthCors(req, res, 'POST, OPTIONS')) return
+    next()
+  }, limit(30), express.urlencoded({ extended: false, limit: '8kb' }), async (req, res) => {
     const parsed = tokenBodySchema.safeParse(req.body)
     if (!parsed.success) {
       res.status(400).json({ error: 'invalid_request' })
@@ -333,7 +415,17 @@ export function registerOAuth(app: Express, corsOrigins: Set<string> = new Set()
       res.status(400).json({ error: 'invalid_grant' })
       return
     }
-    const accessToken = await issueWithParentHash(grant.user_id, 'assistant', grant.parent_session_hash, grant.scope)
+    await pool.query('UPDATE oauth_clients SET last_used_at = clock_timestamp() WHERE client_id = $1', [grant.client_id]).catch(() => undefined)
+    let accessToken: string
+    try {
+      accessToken = await issueWithParentHash(grant.user_id, 'assistant', grant.parent_session_hash, grant.scope)
+    } catch (err) {
+      if (err instanceof Fault && err.status === 403) {
+        res.status(400).json({ error: 'invalid_grant' })
+        return
+      }
+      throw err
+    }
     res.set('Cache-Control', 'no-store').json({
       access_token: accessToken,
       token_type: 'Bearer',

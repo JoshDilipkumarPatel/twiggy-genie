@@ -1,14 +1,17 @@
-import { transliterateDevanagari } from './devanagari.ts'
+import { transliterateDevanagari } from '../shared/devanagari.ts'
 import type { Pending } from './state.ts'
 
 const general = new Set(['yes', 'yes please', 'confirm', 'proceed', 'go ahead', 'haan', 'haan ji'])
 const specific = new Map<string, Pending['kind']>([
-  ['confirm order', 'place'], ['place the order', 'place'], ['yes place order', 'place'],
+  ['confirm order', 'place'], ['yes confirm order', 'place'], ['yes confirm the order', 'place'],
+  ['place the order', 'place'], ['yes place order', 'place'], ['yes place the order', 'place'],
   ['haan order place karo', 'place'], ['haan order place kar do', 'place'],
   ['haan order confirm karo', 'place'], ['order confirm kar do', 'place'],
   ['yes confirm again', 'second'], ['confirm again', 'second'],
+  ['dobara confirm', 'second'], ['dobara confirm karo', 'second'],
   ['haan dobara confirm', 'second'], ['haan dobara confirm karo', 'second'],
-  ['yes cancel order', 'cancel'], ['confirm cancellation', 'cancel'],
+  ['yes cancel order', 'cancel'], ['yes cancel the order', 'cancel'], ['cancel the order', 'cancel'],
+  ['confirm cancellation', 'cancel'],
   ['haan order cancel karo', 'cancel'], ['haan order cancel kar do', 'cancel'],
 ])
 

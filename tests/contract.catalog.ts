@@ -83,7 +83,7 @@ test('SDK over loopback HTTP lists all schemas, rejects missing auth and returns
   const addr = server.address()
   assert.ok(addr && typeof addr === 'object')
   process.env.PORT = String(addr.port)
-  const { baseApp, errors, localOrigin } = await import('../src/web-auth.ts')
+  const { baseApp, defaultJson, errors, localOrigin } = await import('../src/app.ts')
   const { registerMcp } = await import('../src/mcp.ts')
   const { pool } = await import('../src/db.ts')
   const { tokenDigest } = await import('../src/accounts.ts')
@@ -104,7 +104,7 @@ test('SDK over loopback HTTP lists all schemas, rejects missing auth and returns
     }
     return {rows:result,rowCount:result.length}
   })
-  const app = baseApp()
+  const app = baseApp().use(defaultJson)
   registerMcp(app)
   server.on('request', app.use(errors))
   const url = new URL('/mcp',localOrigin)

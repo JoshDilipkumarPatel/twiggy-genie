@@ -240,3 +240,32 @@ test('Prompt-injection shield, interactive dish cards, preferences switcher, and
   assert.match(metricsText,/twiggy_realtime_pg_active 1/)
  }finally{await a.close()}
 })
+
+test('web reorders need explicit consent for a new kitchen at the current cart version',async()=>{
+  const a=await account({budget:1500})
+  try {
+    await a.request('cart/edit',{dish_id:'D0001'})
+    const quote=await (await a.request('orders/preview',{})).json()
+    const placed=await (await a.request('orders',{confirmation_id:quote.confirmation_id})).json()
+    const path='orders/'+placed.order_id+'/reorder'
+    const cart=await (await a.request('cart/edit',{dish_id:'D1504'})).json()
+    assert.equal((await (await a.request(path,{})).json()).error,'RESTAURANT_CONFLICT')
+    assert.equal((await a.request(path,{allow_split:true,expected_cart_version:cart.cart_version-1})).status,409)
+    const accepted=await (await a.request(path,{allow_split:true,expected_cart_version:cart.cart_version})).json()
+    assert.equal(accepted.fees_paise,4000)
+    assert.equal(accepted.deliveries.length,2)
+  } finally {await a.close()}
+})
+
+test('only authenticated image requests get the larger JSON limit, including a trailing slash', async()=>{
+  const a=await account()
+  try {
+    const oversized={text:'x'.repeat(35000)}
+    assert.equal((await a.request('chat',oversized)).status,413)
+    for(const path of ['vision/craving','vision/craving/']){
+      const response=await a.request(path,oversized)
+      assert.equal(response.status,400)
+      assert.equal((await a.request(path,{text:'x'.repeat(4200000)})).status,413)
+    }
+  } finally {await a.close()}
+})
