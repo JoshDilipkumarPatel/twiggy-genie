@@ -39,6 +39,8 @@ export function ShareCart({
   const [busy, setBusy] = useState(false)
   const busyRef = useRef(busyEditing)
   busyRef.current = busyEditing
+  const cartVersionRef = useRef(cart.cart_version)
+  cartVersionRef.current = cart.cart_version
   const isActive = Boolean(url) || activeOnServer || Boolean(summary?.active)
   const needsLiveStream = cart.items.length > 0 && (isActive || (summary?.splits.length ?? 0) > 1)
 
@@ -72,6 +74,13 @@ export function ShareCart({
     let pollTimer: number | undefined
     let watchdog: number | undefined
     const source = new EventSource('/api/group/events')
+    let serverVersion = cartVersionRef.current
+    let refreshing = false
+    function refreshChangedCart() {
+      if (!active || refreshing || busyRef.current || serverVersion <= cartVersionRef.current) return
+      refreshing = true
+      void refresh().catch(() => {}).finally(() => { refreshing = false })
+    }
 
     function stopPolling() {
       polling = false
@@ -119,16 +128,15 @@ export function ShareCart({
         if (!payload.summary.active) setUrl('')
         setExpiresAt(payload.summary.expires_at)
         onSummary?.(payload.summary)
-        if (payload.notice?.dish_name && payload.notice.actor) {
-          onGuestAdded?.(payload.notice)
-          if (!busyRef.current) void refresh().catch(() => {})
-        }
+        serverVersion = Math.max(serverVersion, payload.summary.cart_version)
+        if (payload.notice?.dish_name && payload.notice.actor) onGuestAdded?.(payload.notice)
+        refreshChangedCart()
       } catch {
         // Ignore malformed SSE payload safely.
       }
     })
     source.addEventListener('heartbeat', () => {
-      if (active) markAlive()
+      if (active) { markAlive(); refreshChangedCart() }
     })
     source.onerror = startPolling
 
